@@ -16,7 +16,7 @@ var child = function() {
     var dir = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'xeplr-utc-'));
     var out = {};
     for (var access of ['rw', 'ro']) {
-      var pool = await duck.connect({ file: require('path').join(dir, 'c.duckdb'), access: access });
+      var pool = await duck.connect({ file: require('path').join(dir, 'c.duckdb'), access: access, root: dir });
       if (access === 'rw') {
         await duck.query(pool, "CREATE TABLE days AS SELECT TIMESTAMPTZ '2025-07-31 00:00:00+00' + INTERVAL (i) DAY AS d FROM range(0, 33) t(i)", []);
       }

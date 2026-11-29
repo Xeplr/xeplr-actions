@@ -34,7 +34,7 @@ async function all(iterable) { var out = []; for await (var r of iterable) out.p
 
 // What DuckDB itself reads from the files: the count and each column's type.
 async function describe(target) {
-  var pool = await duck.connect({ file: ':memory:', access: 'rw' });
+  var pool = await duck.connect({ file: ':memory:', access: 'rw', trusted: true, root: root });
   try {
     var src = fs.statSync(target).isDirectory() ? path.join(target, '*.parquet') : target;
     var types = await duck.query(pool, "DESCRIBE SELECT * FROM read_parquet('" + src + "')", []);

@@ -683,6 +683,24 @@ Beside the tables it loads, the uploader makes three of its own: `<table>_import
 
 It also adds its own columns to every table it loads: `__xeplr_id__` (Postgres, MySQL, SQL Server) and `__xeplr_movement_id__` (every target), the row's id and the load that wrote it. `isInternalColumn(name)` (or `{ name }`) says whether a column is one of these. **They are never carried into another table:** when a loaded table is loaded somewhere else (an import copied into a cube's warehouse, a move between databases), the uploader drops them from the target's columns, whether inferred from the rows or declared by the caller, and the new load stamps its own. Carried along, they clashed with the target's own column (`Column with name __xeplr_movement_id__ already exists`) and would have marked rows with a load that never wrote them.
 
+### A DuckDB file opens only inside its folder, and reads nothing else
+
+A DuckDB file is a file on the server, and DuckDB can itself read any other one (`read_csv`, `read_parquet`, `read_text`, `glob`, `ATTACH`, `COPY`). On a server holding many companies' files, the driver keeps every open inside one folder:
+
+| Setting on `connect()` | Meaning |
+|---|---|
+| `root` | The folder the file must be inside: an absolute path. **Omitted: the folder of the tenant the work runs for** (`dataDir.tenantFolder()`, tenant from the context, never from input); with no tenant, nothing opens. The file's real path is checked (by its nearest existing parent), so `..`, a symlink or a full path elsewhere is refused (`code: 'DUCKDB_PATH_REFUSED'`). |
+| `trusted` | `true` only for **the caller's own SQL** that reads or writes files (a cube build attaching its replica, a Parquet read or write): DuckDB may then reach files inside `root`, and nowhere else. **Omitted: safe** — DuckDB reads no file but the database itself. |
+
+Either way, after opening the driver runs `SET enable_external_access = false` and `SET lock_configuration = true` (trusted adds `allowed_directories = [root]` first), so a query cannot switch it back. `INSTALL`/`LOAD` of extensions are refused too.
+
+- A host that passes a user's SQL, or a path from a saved setting, opens **safe**. Keep `trusted` for SQL your code writes.
+- Give the path DuckDB is to read by its **real** spelling: DuckDB compares the text with `root`, so a symlinked spelling of the same folder is refused. Paths from `dataDir` already are.
+- `:memory:` safe needs no root; `:memory:` trusted is confined like a file. `formats/parquet` reads with a trusted `:memory:` whose root is the Parquet's own folder; `writeQuery` opens its DuckDB source trusted, so its `dir` must be inside the source's root.
+- One instance per file, mode and root. A read of a file this process already holds **read-write** (same root) is served by that writer, as before; a second writer in the other mode is refused.
+
+`test/drivers/duckdb-confine.test.js` proves it on real files with two companies: another company's file by full path, `..`, a file link and a folder link; `read_csv('/etc/hosts')`, `read_text`, `glob`, `ATTACH`, `read_parquet`, `COPY`, `INSTALL` refused when safe; trusted reading and writing inside its folder only; and that it cannot be switched back on.
+
 ### A written DuckDB file keeps no index
 
 DuckDB 1.5.4–1.5.6 has a bug ([duckdb/duckdb#26106](https://github.com/duckdb/duckdb/issues/26106), open upstream): when a process dies with rows still only in the WAL, the next open replays them into the table and the next checkpoint drops them from every index on it. The first `DELETE` that reaches one fails with *"Failed to delete all rows from index"*, which is **FATAL**: the whole file is unusable until the process restarts. Any index, unique or not. A table with no index is unaffected.
@@ -767,7 +785,7 @@ await driver.query(pool, userSql, params)          // reads only
 | postgres | every `query` and `fetchStream` runs inside `BEGIN TRANSACTION READ ONLY`, always rolled back, over the **extended protocol** — one statement only, so `…; COMMIT; DROP TABLE t` is refused, and nothing inside can switch the transaction back to read-write |
 | mysql | every connection the pool opens is set to `TRANSACTION READ ONLY`; `multipleStatements` stays off, so one statement per query |
 | mssql | `readOnlyIntent` (routes to a readable secondary where one exists) — **not enforcement**: SQL Server runs whole batches and has no session read-only mode. Give such SQL a login with only `db_datareader` |
-| duckdb | read-only unless `access: 'rw'` |
+| duckdb | read-only unless `access: 'rw'`; inside `root` (the tenant's folder) only; reads no other file unless `trusted` (then only inside `root`) |
 
 **Values are bound, never written into SQL.** On MySQL, `stringifyObjects` is always on, so an object or array passed as a value is compared as text instead of being expanded into `key = value` pairs. **Procedure parameter names** are written into the call (`@region = @p0`, `region => $1`) and must be plain names — letters, digits and `_`.
 
@@ -817,6 +835,7 @@ The tests prove that the database itself let go: Postgres by `pg_stat_activity`,
 | Batch size is capped by the driver's parameter limit (Postgres 30,000, MySQL 60,000, SQL Server 2,000). | Protocol limits: 65,535 params in Postgres; 2,100 params and 1,000 rows per statement in SQL Server. |
 | **Rollback is refused for a movement that used `primaryKeys`.** | Upsert stamps the movement id on rows it only updated, so deleting by it would remove rows that already existed. |
 | Movement logs carry identifiers, counts, SQL and the error text — never parameter values or row contents; a failed batch shows one row's primary key, not its data. | Logs are copied into tickets and chats. |
+| **A DuckDB file opens only inside its `root` (default: the tenant's folder), with external access off and the configuration locked; `trusted` lets the caller's own SQL reach files inside `root` only.** | DuckDB reads any file the server can (`read_csv`, `glob`, `ATTACH`): a path or a query from one company must not reach another company's folder. |
 | DuckDB opens **read-only unless the call says `access: 'rw'`**; no environment variable can grant write. A file already open read-only in the process refuses a write. Opening waits on the lock (`openTimeoutMs`, default 60 s). | One read-write process locks every other process out, even readers. Write access belongs at the call site that writes. |
 | **Every DuckDB value comes out plain**, from `query` and `fetchStream` alike: a number, text, boolean, `Date`, array or object, never a BigInt or a DuckDB wrapper object. DECIMAL is a number; DATE and TIMESTAMP are `Date`s; a whole number too big to hold exactly (beyond ±9,007,199,254,740,991) is **text**, never rounded; lists, structs and maps are arrays and objects; TIME, INTERVAL, UUID and any other type are text. `fetchStream` has DuckDB do the conversion inside its engine by wrapping the query (about +3% on a million rows); a query with nothing to convert runs as given. | A streamed read used to hand DECIMAL and TIMESTAMP back as wrapper objects with a BigInt inside, and the first `JSON.stringify` downstream failed with "Do not know how to serialize a BigInt". Text for huge numbers is what the Postgres, MySQL and SQL Server drivers already return. |
 | **DuckDB works in UTC** (`TimeZone = 'UTC'` on every instance). A timestamp without a zone is read with its digits in the `Date`'s UTC fields; one with a zone keeps its exact instant. | Left to the machine's zone, `date_trunc('month', …)` of 1 Aug 00:00 UTC on a server in India was 31 Jul 18:30, so August was labelled July, and a filter "to 31 Aug" ended at 30 Aug 18:30. |

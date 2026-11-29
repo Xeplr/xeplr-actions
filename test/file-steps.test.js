@@ -14,7 +14,7 @@ var move = require('../lib/builtins/file/move');
 var del = require('../lib/builtins/file/delete');
 
 var root = require('../lib/dataDir').tenantFolder();
-var outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'xeplr-outside-')));
+var outside = fs.realpathSync(fs.mkdtempSync(path.join(process.env.XEPLR_TEST_OUTSIDE_DIR, 'xeplr-outside-')));
 // The test's own folders, fresh each run: the data root is shared between
 // runs, and a bank/, archive/ or link left by the last one failed this one
 // (EEXIST, "already in archive"). Removing a link never touches its target.
