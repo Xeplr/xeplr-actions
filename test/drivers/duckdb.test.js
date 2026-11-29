@@ -263,7 +263,7 @@ test('a second writer WAITS for the first, rather than failing at it', async fun
   // A child holds the file read-write for ~1.2s, then lets go.
   var holder = `
     var d = require(${JSON.stringify(path.resolve(__dirname, '../../lib/drivers/db/duckdb.js'))});
-    d.connect({ file: ${JSON.stringify(file)}, access: 'rw' }).then(async function(p) {
+    d.connect({ file: ${JSON.stringify(file)}, access: 'rw', root: ${JSON.stringify(path.dirname(file))} }).then(async function(p) {
       console.log('HELD');
       await new Promise(function(r) { setTimeout(r, 1200); });
       await d.close(p);
@@ -320,7 +320,7 @@ test('waiting is bounded, and says which of the two things went wrong', async fu
 
   var holder = `
     var d = require(${JSON.stringify(path.resolve(__dirname, '../../lib/drivers/db/duckdb.js'))});
-    d.connect({ file: ${JSON.stringify(file)}, access: 'rw' }).then(function() {
+    d.connect({ file: ${JSON.stringify(file)}, access: 'rw', root: ${JSON.stringify(path.dirname(file))} }).then(function() {
       console.log('HELD'); setTimeout(function() { process.exit(0); }, 8000);
     });
   `;
@@ -399,7 +399,7 @@ test('the cross-process lock is real — a reader cannot slip in mid-write', asy
   // succeed, which is correct behaviour and a useless test.
   var child = `
     var d = require(${JSON.stringify(path.resolve(__dirname, '../../lib/drivers/db/duckdb.js'))});
-    d.connect({ file: ${JSON.stringify(FILE)}, openTimeoutMs: 300 })
+    d.connect({ file: ${JSON.stringify(FILE)}, openTimeoutMs: 300, root: ${JSON.stringify(path.dirname(FILE))} })
       .then(function() { console.log('OPENED'); process.exit(0); })
       .catch(function(e) { console.log('ERR:' + e.message.replace(/\\n/g, ' | ')); process.exit(3); });
   `;

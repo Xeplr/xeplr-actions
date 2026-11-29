@@ -70,7 +70,7 @@ test('refused: outside the folder, ../, backups/ or tmp/ themselves, a pattern t
 });
 
 test('a link pointing out of the folder is refused like any other path', async function() {
-  var outside = fs.mkdtempSync(path.join(require('os').tmpdir(), 'outside-'));
+  var outside = fs.mkdtempSync(path.join(process.env.XEPLR_TEST_OUTSIDE_DIR, 'outside-'));
   fs.symlinkSync(outside, path.join(root, 'sneaky'));
   var res = await runAction(archive, { folder: 'sneaky' });
   assert.equal(res.status, 'failed');
