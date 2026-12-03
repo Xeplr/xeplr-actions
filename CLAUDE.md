@@ -12,10 +12,12 @@ uploader (rows → table) and the file formats. NOT a server: no routes, no migr
 - `lib/errors.js` — `ActionNotRegisteredError`, `ActionMissingDependencyError`, `TransientError`.
 - `lib/dataDir.js` — re-export of `@xeplr/db`'s `dataDir` (XEPLR_DATA_DIR, per-tenant folders).
 - `lib/fileNames.js` — `nameFrom()`, `plan()` (ifExists), `safeName()`, `nameInputs()`: how every writing action names files.
-- `lib/signIn.js` — `tokenFor()`: API login/oauth2 tokens, kept in Redis (sealed) when `XEPLR_RUNS_STORE=redis`.
+- `lib/signIn.js` — `tokenFor()`: API tokens (`login`, `oauth2`, `oauth2-refresh` = browser sign-in's refresh token, `jwt` = Google service account), kept in Redis (sealed) when `XEPLR_RUNS_STORE=redis`; `fromConnection()` maps a connection's `auth`.
+- `lib/apiCall.js` — `send()` / `json()`: one API call (address on the connection, sign-in, retries, 401 renewal, stop). Used by `http-request` and the connectors.
 - `lib/builtins/index.js` — the catalogue of built-in action modules (keys like `dbMove`, `fileUpload`).
   - `builtins/db/` — `fetch.js` (db-fetch, spools NDJSON/Parquet), `push.js` (db-push), `move.js` (db-move: `fetchStream` → `upload()` in one pass, `buildSourcePlan()`), `procedure.js`, `dump.js`, `list-*.js`, `describe.js`, `columns.js`.
   - `builtins/file/` — `upload.js` (file-upload: source → format → `upload()`), `read/list/move/delete.js`, `archive.js`, `s3-upload.js`.
+  - `builtins/connectors/` — `shopify-analytics.js` (ShopifyQL, LIMIT/OFFSET pages), `google-sheets.js` (values.get pages, date columns), `meta-ads.js` (async Insights report, `flatRow`); `common.js` (`dayRange`, `connectionInputs`, `LIMIT_INPUTS`, `load` = `capRows` → `writeRows`).
   - `builtins/email/*` (IMAP), `send-email.js`, `push-send.js`, `http-request.js`, `get-access-token.js`.
   - `builtins/data-operation.js` — filter/pick/compute/sort rows with @xeplr/expression-handler; `toHtml()`/`toText()`.
   - `builtins/export/table.js` (rows → csv/xlsx/pdf/parquet via `formats/writers`), `export/pages.js` (placed blocks → PDF).
@@ -28,6 +30,7 @@ uploader (rows → table) and the file formats. NOT a server: no routes, no migr
   - `dateValues.js` (date/localdatetime/instant, all UTC), `describe.js` (`assemble()`), `errorRows.js`, `foreignKeys.js`, `internalTables.js` (`isInternalTable/Column`).
 - `lib/drivers/file/` — `getSource()`; only `local.js` real, `sftp/sharepoint/google` stubs.
 - `lib/drivers/email/` — `getInboundProvider()` (imap), `getOutboundProvider()` (smtp), `config.js` (IMAP_* env), `files.js`.
+- `lib/uploader/toTable.js` — `TARGET_INPUTS`, `writeRows()` (rows → `upload()` with the target inputs; file-upload and the connectors), `capRows()` (`maxRows`).
 - `lib/uploader/index.js` — `upload()`, `rollback()`, `wasCommitted()`, `compareToTable()`, `checkMode()` (MODES), `watchWrites()`.
   - `infer.js` (`inferColumns`), `reconcile.js` (`reconcileColumns`, target types win), `meta-store-knex.js` (import_meta), `meta-store-noop.js`, `attach.js` (`attachConfig()` → xeplr_configs, `requiredEnv`).
 - `lib/streaming/` — `spool.js` (`spool()`: rows → rotating NDJSON batches → target hooks; `readBatchFile`), `checkpoint.js`, `resume.js`, `utils.js`.
@@ -38,7 +41,8 @@ uploader (rows → table) and the file formats. NOT a server: no routes, no migr
 ## Flow
 - Run: host `register(builtins.x)` → `runAction({ name, input, system })` → `coerceScalars` → `applySchema` (drops undeclared fields) → `def.execute({ input, system, metaStore })` → `{ status, output, error, durationMs }`.
 - db-move: `builtins/db/move.js execute` → `getDriver(src/target)` → `buildSourcePlan()` (table / query / `procedure.buildProcedureCall`) → `src.fetchStream({ signal: system.signal })` → `uploader.upload()` → `streaming.spool` → `SqlQueue` → `target.buildInsertSql` → `metaStore.recordEnd`.
-- file-upload: `file/upload.js` → `drivers/file.getSource('local')` → `formats.getFormat(fmt)` → (`expandPastedRows`) → `upload()`.
+- file-upload: `file/upload.js` → `drivers/file.getSource('local')` → `formats.getFormat(fmt)` → (`expandPastedRows`) → `toTable.writeRows()` → `upload()`.
+- connectors: `execute` → async generator of pages (`apiCall.json`, `system.log` per page) → `common.load` → `capRows(maxRows)` → `toTable.writeRows()`.
 - upload(): `normalizeOptions` → `checkMode` (TARGET_REFUSED) → `runBootstrap` (create/alter, staging) → spool batches → `enqueueBatch` → `SqlQueue` (@xeplr/utils, bisects a failed batch; refused rows → `recordRefusedRows` → `<t>_import_errors`) → staged `mergeStaged` in one transaction.
 
 ## To change X, edit Y
@@ -53,7 +57,8 @@ uploader (rows → table) and the file formats. NOT a server: no routes, no migr
 - A new file format to read → `lib/formats/<fmt>.js` + `FORMATS` in `formats/index.js`; to write → `formats/writers/` + `writers/index.js`.
 - Output file naming / name-taken rule → `lib/fileNames.js`.
 - Procedure call syntax → `drivers/db/procedure.js buildProcedureCall()`.
-- Saved-connection swap → `lib/connections.js`; token login → `lib/signIn.js`.
+- Saved-connection swap → `lib/connections.js`; token login → `lib/signIn.js`; the call/retry → `lib/apiCall.js`.
+- A new service reader → `builtins/connectors/<name>.js` on `common.js` + key in `builtins/index.js` + README "Reading a service into a table" + a live test in `test/builtins/connectors.live.test.js` (skipped without its test account).
 - import_meta columns → `uploader/meta-store-knex.js` (table itself is created by `@xeplr/db` config migrations).
 - Rows-between-steps step → `builtins/data-operation.js`.
 
@@ -67,11 +72,13 @@ uploader (rows → table) and the file formats. NOT a server: no routes, no migr
 - Rollback refused for upsert movements and for Replace; `upsert` without `primaryKeys` refused. Half-open windows `from <= x < to`.
 - Batch size capped by driver `maxParams` (`safeBatchSize`). Logs never carry row values.
 - Files only under `dataDir` (tenant from context, never from input); `meta-store-knex` needs `service` + `applicationId` (xeplr_configs is application-scoped).
+- Connectors: a picked name goes into report text only if it is a plain name (`NAME`); Meta's version is in the connection's `baseUrl`, never in code; `paging.next` is a whole URL and must stay on the connection's origin (`apiCall.addressOf`).
 - Message ids are folder-scoped and change on move: move the mail last.
 - Backend style: `var`, CommonJS, timers `.unref()` (see `stop.watch`).
 
 ## Test
 - `npm test` = `node --test --test-concurrency=1 --require ./test/setup-data-dir.cjs "test/**/*.test.js"`. `setup-data-dir.cjs` makes a temp XEPLR_DATA_DIR and registers app `xeplr-actions-test`.
 - DB suites read `PG_*`, `MYSQL_*`, `MSSQL_*` (HOST/PORT/USER/PASSWORD) via `test/helpers/databases.js testWith()`: unset HOST = skipped, set but refused = fail. Local: `PG_HOST=localhost PG_PORT=5432 PG_USER=vikasbhandari PG_PASSWORD= MSSQL_HOST=127.0.0.1 MSSQL_PORT=1433 MSSQL_USER=sa MSSQL_PASSWORD=<ask the user> npm test`. They share database `xeplr_actions_test` (hence concurrency 1).
+- Live service tests (`test/builtins/connectors.live.test.js`) skip without their test account; their `// @live-only <file> when <VARS>` lines tell the pre-commit coverage gate to count those files as passed then.
 - Exceptions: `test/list-columns-length.test.js` (`XEPLR_TEST_PG_URL`, `MYSQL_TEST_URL`, `MSSQL_TEST_URL`), `test/readonly-connections.test.js` (`PGHOST`…); `test/db-move.live.js` is manual, not in `npm test`.
 - Coverage: `test/drivers/*` (per engine, `stop.*.test.js` = DB-side cancel), `test/uploader/*`, `import-modes`, `staged-load`, `duckdb-index-guard` (kills a real writer), `formats/*`, `builtins/*`, `data-dir.test.js` (tenant isolation), `drivers/duckdb-confine.test.js` (DuckDB root + external access), `dates-across-zones`.
