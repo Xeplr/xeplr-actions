@@ -163,6 +163,9 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `fileDelete` | `file-delete` | Delete one file, **permanently** (no trash; `file-move` to a "processed" folder is the reversible one). Never a folder. `ifMissing`: `fail` (default) or `skip`. `{ path, deleted, skipped }`. |
 | `httpRequest` | `http-request` | Call another system's API: `method`, `path`, `query`, `body`, `headers`, signing in with a saved connection or a token from `get-access-token` (`signInWith`). `{ status, ok, body, headers }`. See [Calling an API](#calling-an-api-http-request). |
 | `getAccessToken` | `get-access-token` | Sign in to an API once and keep the token: `loginUrl`, `body` (the login), `tokenPath`. `{ token, expiresAt, header, prefix, value, origin, ref }` for the next API steps. See [Getting a token](#getting-a-token-get-access-token). |
+| `shopifyAnalytics` | `shopify-analytics` | A Shopify store's analytics (sessions, sales, conversion, traffic, …) with ShopifyQL, **picked** (`dataset`, `measures`, `groupBy`, `timeGrain`) or **typed** (`shopifyql`), into a table. See [Reading a service into a table](#reading-a-service-into-a-table-shopify-google-sheets-meta-ads). |
+| `googleSheets` | `google-sheets` | One tab of a Google Sheet (`spreadsheet` link, `sheet` tab, `headerRow`) into a table; date cells as dates. |
+| `metaAds` | `meta-ads` | Meta (Facebook / Instagram) ad results (`adAccountIds`, `level`, `fields`, `breakdowns`, `timeIncrement`) into a table, through a background report. |
 | `spawnProgram`, `dbQuery` | — | **Placeholders.** Empty modules with no `name` or `execute`; `register()` rejects them. |
 
 ### Connections
@@ -376,13 +379,34 @@ await runAction({ name: 'http-request', input: {
 | `basic` | `username`, `password` | `Authorization: Basic …` |
 | `login` | `url` (path or address), `method` (POST), `body`, `bodyType` (`json` / `form`), `tokenPath` (`data.token`), `expiresInPath`, `lastsSeconds`, `refreshUrl` + `refreshTokenPath`, `header`, `prefix` | calls the login first, then `Authorization: Bearer <token>` |
 | `oauth2` | `tokenUrl`, `clientId`, `clientSecret`, `scope`, `audience` | client credentials; then `Authorization: Bearer <access_token>` |
+| `oauth2` + `grant: 'authorization_code'` | `tokenUrl`, `clientId`, `clientSecret`, `refreshToken` | a person signed in once in the browser ("Sign in with Google"); the host keeps the refresh token and every token is got from it |
+| `serviceAccount` | `key` (the key file, as text or an object), `scope`, `subject` (optional, domain-wide delegation), `tokenUrl` (default the key's `token_uri`) | a JWT signed RS256 with the key (Google service accounts), by Node's own `crypto`; then `Authorization: Bearer <access_token>` |
 
 - **A token from `login` or `oauth2` is kept** until it runs out (`expires_in` / `expiresInPath`, a minute early; else `lastsSeconds`; 10 minutes when nothing says). A 401 stops using it and the call is tried once more after signing in again. Where it is kept, and refresh tokens: [Getting a token](#getting-a-token-get-access-token). A `login` connection also takes `bodyType: 'form'`, `lastsSeconds`, `refreshUrl` and `refreshTokenPath`.
 - **Retries:** a network failure, 429 or 5xx is tried again (`retries`, 2), waiting `retryAfterMs` (1 s) and doubling, or what `Retry-After` says. A 4xx other than 401 / 429 is not retried.
 - **A status that is not 2xx fails the step** with `HTTP_<status>` and the start of the answer. `failOnError: false`: it succeeds, so the arrows can branch on `output.status`.
 - **A saved connection signs in to its own address only:** a whole URL on another host is refused (`URL_NOT_ON_CONNECTION`), so the key cannot be sent elsewhere. With no connection, `path` may be a whole `https://` address.
 - **Bodies:** JSON by default; `bodyType: 'form'` or `'text'`. The answer is parsed as JSON when it is JSON, else text.
-- **Not yet:** paging through many pages of results.
+- **Not yet:** paging through many pages of results. (The service readers below page by themselves.)
+- **One copy of the call:** `lib/apiCall.js` (`send`, `json`) — the address, sign-in, retries and the 401 renewal — is shared by `http-request` and the service readers.
+
+## Reading a service into a table: Shopify, Google Sheets, Meta Ads
+
+Three actions read a service page by page and load the rows into a table, with the **same target inputs as `file-upload`** (`dbType`, `dbConnection`, `targetTable`, `primaryKeys`, `mode`, `movementId`, `batchSize`, `concurrency` — `lib/uploader/toTable.js`, one copy). Each signs in with a **saved API connection** (`connectionInfoId`, resolved by the host), so no key is ever in a step or a run's record.
+
+Every one of them:
+- **logs each page** with its row count (`system.log`), and how far a background report has got;
+- **can be stopped** (`system.signal`): no further page is asked for;
+- **stops past `maxRows`** (`TOO_MANY_ROWS`, naming the limit) — the host fills it with the plan's rows per import;
+- **takes a job's range**: `since` / `until` (days, both included) when typed, else the job's `window` `{ from, to }` (`to` not included).
+
+| action | connection (`baseUrl` + `auth`) | reads |
+|---|---|---|
+| `shopify-analytics` | `https://<shop>.myshopify.com/admin/api/2026-10`; `oauth2` at `https://<shop>.myshopify.com/admin/oauth/access_token` with the app's client id and secret, `header: 'X-Shopify-Access-Token'`, `prefix: ''` (a Dev Dashboard app installed on the store; a 24-hour token, renewed) — or `apiKey` in that header for an older `shpat_…` token. The app needs **`read_reports`**. | `shopifyqlQuery`. A report without its own `LIMIT` is read `LIMIT 1000 OFFSET n` (an answer holds at most 1,000 rows), in a fixed order. Numbers by the column's `dataType`. `THROTTLED` waits for the budget's `windowResetAt`. A ShopifyQL mistake fails with Shopify's words (`SHOPIFYQL_INVALID`). |
+| `google-sheets` | `https://sheets.googleapis.com/v4`; `serviceAccount` (share the sheet with the key's `client_email`) or `oauth2` + `authorization_code`; scope `https://www.googleapis.com/auth/spreadsheets.readonly` | `values.get` in pages of 10,000 rows, unformatted. Columns the sheet formats as a date / time / date-time are turned from day numbers into ISO text. Blank headers become `column_<n>`, repeats `_2`; empty rows skipped. A tab that is not there names the tabs that are. |
+| `meta-ads` | `https://graph.facebook.com/v<version>` (the version lives in the connection); `bearer` with a system user token that has **`ads_read`** | A background Insights report per ad account (`POST /act_<id>/insights`, its status asked every 3 s, then `paging.next`). Numbers made numbers, `*_id` kept as text; list measures (`actions`, …) become a column per type (`actions__link_click`). Rate limits (codes 4, 17, 32, 613, 80000–80014) wait and try again. No range: the last 30 days. |
+
+**Outbound calls.** These reach `*.myshopify.com`, `*.googleapis.com` and `graph.facebook.com` — only once a company has saved a connection to that service.
 
 ## Getting a token: `get-access-token`
 
@@ -870,6 +894,8 @@ node --test test/uploader/reconcile.test.js
 - **Parquet** (`test/formats/parquet.test.js`): parts written and read back by DuckDB's own Parquet reader — 300,000 rows in parts, declared and inferred types (a column empty at first waiting for its values), a bad value and a stray column refused, a stop leaving nothing, `export-table` and `file-upload`. `test/builtins/parquet-pg.test.js` takes a real Postgres table through `db-fetch` → Parquet → `db-push` and checks the new table's types and every row.
 - **One file at a time** (`--test-concurrency=1`): the database suites share the `xeplr_actions_test` database and race to create it when run side by side.
 - **Why:** these files used to carry a fixed host, port and password each (Postgres on `:5435`). On any other machine they all failed, so the pre-commit gate and CI ran only `test/*.test.js` and never this package's sub-folders. That is how `data-operation` shipped returning no rows (fixed in 1.4.2).
+
+**The service readers** (`test/builtins/connectors.live.test.js`) run against the real Shopify, Google and Meta, into Postgres, only when given a **test** account: `SHOPIFY_TEST_SHOP` + (`SHOPIFY_TEST_CLIENT_ID` and `SHOPIFY_TEST_CLIENT_SECRET`, or `SHOPIFY_TEST_TOKEN`); `GOOGLE_TEST_SA_KEY_FILE` + `GOOGLE_TEST_SHEET` (+ `GOOGLE_TEST_TAB`); `META_TEST_TOKEN` + `META_TEST_AD_ACCOUNT` + `META_TEST_API_VERSION`. Unset: skipped, naming them. Their own logic (report text, ranges, headers, dates, Meta's lists, the row limit, the signed Google request) is `test/builtins/connectors.test.js`, which always runs.
 
 Other tests read their own settings: `test/list-columns-length.test.js` (`XEPLR_TEST_PG_URL`, `MYSQL_TEST_URL`, `MSSQL_TEST_URL`), `test/readonly-connections.test.js` (`PGHOST` …), and `test/dates-across-zones.test.js` skips a database it cannot reach. `test/db-move.live.js` runs against a developer's own `.env` path and is not part of `npm test`.
 
