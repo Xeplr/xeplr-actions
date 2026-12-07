@@ -18,7 +18,7 @@ uploader (rows → table) and the file formats. NOT a server: no routes, no migr
   - `builtins/db/` — `fetch.js` (db-fetch, spools NDJSON/Parquet), `push.js` (db-push), `move.js` (db-move: `fetchStream` → `upload()` in one pass, `buildSourcePlan()`), `procedure.js`, `dump.js`, `list-*.js`, `describe.js`, `columns.js`.
   - `builtins/file/` — `upload.js` (file-upload: source → format → `upload()`), `read/list/move/delete.js`, `archive.js`, `s3-upload.js`.
   - `builtins/connectors/` — `shopify-analytics.js` (ShopifyQL, LIMIT/OFFSET pages), `google-sheets.js` (values.get pages, date columns), `meta-ads.js` (async Insights report, `flatRow`); `common.js` (`dayRange`, `connectionInputs`, `LIMIT_INPUTS`, `load` = `capRows` → `writeRows`).
-  - `builtins/email/*` (IMAP), `send-email.js`, `push-send.js`, `http-request.js`, `get-access-token.js`.
+  - `builtins/email/*` (IMAP), `send-email.js` (a template → `@xeplr/email` `messagesFor` → `sendCopies()`: one send per copy, headers via the driver's 4th arg `extra`, never from input), `push-send.js`, `http-request.js`, `get-access-token.js`.
   - `builtins/data-operation.js` — filter/pick/compute/sort rows with @xeplr/expression-handler; `toHtml()`/`toText()`.
   - `builtins/export/table.js` (rows → csv/xlsx/pdf/parquet via `formats/writers`), `export/pages.js` (placed blocks → PDF).
   - `builtins/db/query.js`, `spawn-program.js` — comment-only placeholders (export `{}`).

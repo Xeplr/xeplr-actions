@@ -1,0 +1,125 @@
+// email-send with a stored template (@xeplr/email): a designed email, each
+// recipient's copy, tracked links and one-click unsubscribe headers — through
+// the install's own sender and through the step's own SMTP connection, to a
+// real SMTP server, with the template store on a real Postgres. The company
+// is the run's (context), never an input. Skipped, out loud, with no Postgres.
+
+var { test, before, after } = require('node:test');
+var assert = require('node:assert/strict');
+var net = require('node:net');
+var os = require('node:os');
+var crypto = require('node:crypto');
+var knexLib = require('knex');
+var { encrypt } = require('@xeplr/utils/isomorphic/crypto');
+var { registerMTs, runWithMt } = require('@xeplr/db');
+var actions = require('../..');
+actions.register(require('../../lib/builtins/send-email'));
+
+var DB = 'xeplr_actions_email_' + process.pid;
+var admin, smtp, email, skip = null;
+
+function smtpServer() {
+  var messages = [];
+  return new Promise(function(resolve) {
+    var srv = net.createServer(function(socket) {
+      var inData = false, buf = '';
+      socket.write('220 test ESMTP\r\n');
+      socket.on('data', function(chunk) {
+        buf += String(chunk);
+        var i;
+        while ((i = buf.indexOf('\r\n')) !== -1) {
+          var line = buf.slice(0, i); buf = buf.slice(i + 2);
+          if (inData) { if (line === '.') { inData = false; socket.write('250 queued\r\n'); } else messages[messages.length - 1] += line + '\n'; continue; }
+          if (/^(EHLO|HELO)/i.test(line)) socket.write('250-test\r\n250 OK\r\n');
+          else if (/^DATA/i.test(line)) { inData = true; messages.push(''); socket.write('354 go on\r\n'); }
+          else if (/^QUIT/i.test(line)) { socket.write('221 bye\r\n'); socket.end(); }
+          else socket.write('250 OK\r\n');
+        }
+      });
+    });
+    srv.listen(0, '127.0.0.1', function() { resolve({ server: srv, messages: messages }); });
+  });
+}
+
+var unfold = function(m) { return m.split('\n\n')[0].replace(/\n[ \t]+/g, ' '); };
+var body = function(m) { return m.replace(/=\n/g, '').replace(/=([0-9A-F]{2})/g, function(x, h) { return String.fromCharCode(parseInt(h, 16)); }); };
+
+before(async function() {
+  admin = knexLib({ client: 'pg', connection: { database: 'postgres' } });
+  try { await admin.raw('SELECT 1'); } catch (err) { skip = 'no Postgres available (' + err.message + ')'; return; }
+  await admin.raw('DROP DATABASE IF EXISTS ??', [DB]);
+  process.env.ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
+  var login = await encrypt(JSON.stringify({ host: 'localhost', port: 5432, user: os.userInfo().username, password: '' }), process.env.ENCRYPTION_KEY);
+  smtp = await smtpServer();
+  registerMTs({ l1: { name: 'companyId', header: 'x-company-id' } });
+  email = require('@xeplr/email');
+  // The install's own sender: @xeplr/utils, to the test server.
+  require('@xeplr/utils/lib/email').configureEmail({ provider: 'smtp', smtp: { host: '127.0.0.1', port: smtp.server.address().port, secure: false, ignoreTLS: true, from: 'shop@example.com' } });
+  var log = console.log; console.log = function() {};
+  try { await email.initTemplates({ connection: login, name: DB }); } finally { console.log = log; }
+  email.tracking({ publicUrl: 'https://app.example.com' });
+  await require('@xeplr/email/lib/templates').save({ name: 'Win-back', mtId1: 'acme', document: {
+    kind: 'xeplr-email', version: 1, id: 'wb', name: 'Win-back', subject: 'We miss you, {{firstName}}',
+    blocks: [
+      { id: 'b1', type: 'button', props: { label: 'Shop', href: '{{shopLink}}' } },
+      { id: 'b2', type: 'text', props: { text: '[Unsubscribe]({{unsubscribeLink}})' } }
+    ]
+  } });
+});
+
+after(async function() {
+  if (smtp) smtp.server.close();
+  if (!skip) {
+    await require('@xeplr/email/lib/db').close();
+    await admin.raw('DROP DATABASE IF EXISTS ?? WITH (FORCE)', [DB]);
+  }
+  if (admin) await admin.destroy();
+});
+
+function run(input) {
+  return new Promise(function(resolve, reject) {
+    runWithMt({ mtId1: 'acme' }, function() { actions.runAction({ name: 'email-send', input: input }).then(resolve, reject); });
+  });
+}
+
+test('through the install\'s sender: a copy each, tracked, with one-click unsubscribe headers', async function(t) {
+  if (skip) return t.skip(skip);
+  var r = await run({ templateName: 'Win-back', to: ['ann@example.com', 'bo@example.com'], track: true, resumeKey: 'k-1',
+    templateVars: { firstName: 'Ann', shopLink: 'https://shop.example' } });
+  assert.equal(r.status, 'success', r.error && r.error.message);
+  assert.equal(smtp.messages.length, 2);
+  assert.deepEqual(r.output.copies.map(function(c) { return c.to; }), ['ann@example.com', 'bo@example.com']);
+  var code = r.output.copies[0].code;
+  assert.ok(body(smtp.messages[0]).includes('href="https://app.example.com/email/c/' + code + '/0"'));
+  assert.ok(unfold(smtp.messages[0]).includes('List-Unsubscribe: <https://app.example.com/email/u/' + code + '>'));
+  assert.match(smtp.messages[0], /Content-Type: text\/plain/);
+  var row = await require('@xeplr/email/lib/db').model().knex()('email_sends').where({ code: code }).first();
+  assert.deepEqual([row.mtId1, row.resumeKey, row.waitFor, row.tracked], ['acme', 'k-1', 'click', true]);
+});
+
+test('through the step\'s own SMTP connection: the same copies and headers', async function(t) {
+  if (skip) return t.skip(skip);
+  var before = smtp.messages.length;
+  var r = await run({ templateName: 'Win-back', to: ['cy@example.com'], useCustomConnection: true,
+    connection: { host: '127.0.0.1', port: smtp.server.address().port, secure: false, ignoreTLS: true, from: 'desk@example.com' },
+    templateVars: { firstName: 'Cy', shopLink: 'https://shop.example' } });
+  assert.equal(r.status, 'success', r.error && r.error.message);
+  var m = smtp.messages[before];
+  assert.match(m, /^From: desk@example\.com$/m);
+  assert.ok(unfold(m).includes('List-Unsubscribe-Post: List-Unsubscribe=One-Click'), 'a design with an unsubscribe link is marketing');
+  assert.doesNotMatch(body(m), /\/email\/c\//, 'not tracked unless ticked');
+  assert.equal(r.output.accepted[0], 'cy@example.com');
+});
+
+test('a hand-written template cannot be tracked; a step input never sets headers', async function(t) {
+  if (skip) return t.skip(skip);
+  await require('@xeplr/email/lib/templates').save({ name: 'Plain', subject: 'Hi {{name}}', html: '<p>Hi {{name}}</p>' });
+  var r = await run({ templateName: 'Plain', to: ['a@example.com'], track: true, templateVars: { name: 'A' } });
+  assert.equal(r.status, 'failed');
+  assert.match(r.error.message, /hand-written HTML/);
+  var before = smtp.messages.length;
+  var ok = await run({ templateName: 'Plain', to: ['a@example.com', 'b@example.com'], templateVars: { name: 'A' }, headers: { Bcc: 'x@evil.example' } });
+  assert.equal(ok.status, 'success', ok.error && ok.error.message);
+  assert.equal(smtp.messages.length, before + 1, 'untracked: one message for everyone');
+  assert.doesNotMatch(smtp.messages[before], /^Bcc:/m);
+});
