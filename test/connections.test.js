@@ -29,7 +29,15 @@ test('two connections in one step, each to its own field', async function() {
   var out = await resolveConnections({ sourceConnectionInfoId: 'c1', targetConnectionInfoId: 'c2' }, resolver);
   assert.equal(out.sourceConnection.host, 'db1');
   assert.equal(out.sourceConnectionDbType, 'postgres');
+  assert.equal(out.sourceDbType, 'postgres', 'the name db-move declares');
   assert.equal(out.targetConnection.host, 'db2');
+});
+
+test('dbConnection (the uploader\'s target, a connector\'s table) gets dbType, the field it declares', async function() {
+  var out = await resolveConnections({ dbConnectionInfoId: 'c1', dbInfoId: 'd9', targetTable: 't' }, resolver);
+  assert.equal(out.dbConnection.host, 'db1');
+  assert.equal(out.dbType, 'postgres');
+  assert.equal(out.dbConnectionInfoId, undefined);
 });
 
 test('no id: the inputs as they are, and no resolver needed', async function() {
