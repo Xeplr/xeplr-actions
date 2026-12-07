@@ -11,7 +11,18 @@ function field(name) { return fetchAction.inputSchema.filter(function(f) { retur
 test('Read is a choice: a whole table or a query', function() {
   var mode = field('mode');
   assert.deepStrictEqual(mode.options.map(function(o) { return o.value; }), ['table', 'query']);
-  assert.strictEqual(mode.default, 'table');
+  assert.strictEqual(mode.default, undefined, 'no default: what was given decides');
+});
+
+test('nothing chosen: SQL given reads the SQL, a table given reads the table', function() {
+  var sh = require('@xeplr/schema-handler');
+  var sqlOnly = sh.applySchema(fetchAction.inputSchema, { dbType: 'postgres', connection: {}, sql: 'select 1' });
+  assert.strictEqual(sqlOnly.mode, undefined, 'no "table" filled in for a step that wrote SQL');
+  var built = fetchAction._buildFetchSql({ quoteIdent: function(t) { return '"' + t + '"'; } }, sqlOnly);
+  assert.strictEqual(built.sql, 'select 1');
+  var tableOnly = fetchAction._buildFetchSql({ quoteIdent: function(t) { return '"' + t + '"'; } }, { table: 'orders' });
+  assert.strictEqual(tableOnly.sql, 'SELECT * FROM "orders"');
+  assert.throws(function() { fetchAction._buildFetchSql({ quoteIdent: String }, {}); }, /requires input.table/, 'neither: says what is missing');
 });
 
 test('a table is picked from the chosen database, and asked only when reading a table', function() {
