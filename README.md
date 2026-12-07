@@ -175,7 +175,7 @@ The db actions `db-fetch`, `db-push` and `db-procedure` accept a connection two 
 - `connectionInfoId` (+ `dbInfoId`) — ids of a saved connection. The action does not resolve these; a host does, before `runAction` (e.g. `@xeplr/jobs` `resolveConnection`, which turns `connectionInfoId` into `connection` and `dbType`).
 - `connection: { host, port, user, password, database }` and `dbType` — literal, for scripts, tests and callers with no host.
 
-`db-move` takes literal `sourceConnection` / `targetConnection`; `file-upload` takes `dbConnection`. A DuckDB connection is `{ file, access?: 'ro' | 'rw', openTimeoutMs?: 60000, maxConnections?: 4, keepIndexes?: false }` (see [A written DuckDB file keeps no index](#a-written-duckdb-file-keeps-no-index)).
+`db-move` takes literal `sourceConnection` / `targetConnection`; `file-upload` takes `dbConnection`. **Any of them can be named by a saved connection instead:** `<field>InfoId` (`dbConnectionInfoId`, `sourceConnectionInfoId`; plain `connection` is `connectionInfoId`), turned into the login by `resolveConnections` with a host's resolver, and the database type goes into the type field the action declares (`connection` and `dbConnection` → `dbType`, `sourceConnection` → `sourceDbType`). A designer (the X-Flow step form) can therefore offer a saved-connection dropdown for every database login field, whether or not the action declares an id field for it. A DuckDB connection is `{ file, access?: 'ro' | 'rw', openTimeoutMs?: 60000, maxConnections?: 4, keepIndexes?: false }` (see [A written DuckDB file keeps no index](#a-written-duckdb-file-keeps-no-index)).
 
 ### db-move
 
