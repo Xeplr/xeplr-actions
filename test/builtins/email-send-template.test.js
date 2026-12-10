@@ -97,6 +97,15 @@ test('through the install\'s sender: a copy each, tracked, with one-click unsubs
   assert.deepEqual([row.mtId1, row.resumeKey, row.waitFor, row.tracked], ['acme', 'k-1', 'click', true]);
 });
 
+test('a form offers the designed emails and lists their values as a table', function() {
+  var def = actions.get('email-send');
+  var name = def.inputSchema.find(function(f) { return f.name === 'templateName'; });
+  var vars = def.inputSchema.find(function(f) { return f.name === 'templateVars'; });
+  assert.equal(name.optionsFrom, 'emailTemplates');
+  assert.ok(/Write it here/.test(name.noneLabel));
+  assert.deepEqual([vars.control, vars.suggestFrom, vars.suggestWith.name], ['parameters', 'emailTemplateValues', 'templateName']);
+});
+
 test('through the step\'s own SMTP connection: the same copies and headers', async function(t) {
   if (skip) return t.skip(skip);
   var before = smtp.messages.length;
