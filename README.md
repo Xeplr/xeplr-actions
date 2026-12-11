@@ -27,6 +27,7 @@ Everything else is an **optional peer**, required only when an action actually u
 | `nodemailer` (^10.0.13 — up to 10.0.5 has high-severity advisories) | `email-send` with its own connection |
 | `@xeplr/email` | `email-send` with `templateName` |
 | `@xeplr/push` | `push-send` (the host sets it up at boot: `push.init({ knex })`) |
+| `@xeplr/ui-factory` (1.28+), `@xeplr/utils` (2.3+) | `slack-send` (the Slack message model, and posting to Slack) |
 | `knex` | the knex meta store |
 | `mongodb`, `ssh2-sftp-client`, `exceljs` | declared; their drivers and sources are on the roadmap |
 
@@ -149,6 +150,7 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `dbDescribe` | `db-describe` | `{ tables, foreignKeys }` — a whole database's structure from its catalogue only, never a row of data. Each table: `{ schema, name, description, columns: [{ name, dataType, nullable, primaryKey, description }] }`. Each key: `{ name, schema, table, columns, refSchema, refTable, refColumns }`. Descriptions are the database's own comments (SQL Server `MS_Description`, Postgres/DuckDB `COMMENT ON`, MySQL `COMMENT`), `null` when none. Every schema but the system ones unless `schema` (MySQL: the connection's database); a few queries however many tables. What a schema digest for a language model is built from. Driver function: `describeDatabase(pool, schema)`. |
 | `fileUpload` | `file-upload` | Read a file (`sourceType`, `sourcePath`), parse it (`format`), load it into `targetTable` (`dbType`, `dbConnection`) as a New table, Append or Replace (`mode`, see [Import modes](#import-modes)). Passes `system.onProgress` (`{ rowsRead, batches, rowsWritten }`, per batch) and `system.signal` (stop) to the uploader, as `db-move` does. |
 | `sendEmail` | `email-send` | Send one message. See [Email](#email). |
+| `slackSend` | `slack-send` | A Slack message designed in the Slack designer (`@xeplr/ui-factory`), filled with `data`, posted through a saved Slack connection (`slackConnectionInfoId`): a **bot** into `channel`, or a **webhook** into its own channel. `when` — rules that must all hold, or nothing is posted (skipped). `lines` — several messages at once, each `{ message, slackConnectionInfoId, channel, when, label }` with the same `data`. Returns `{ sent, skipped, failed, lines }`. See [Slack](#slack-slack-send). |
 | `pushSend` | `push-send` | A push notification on people's phones and computers, even with the app closed, by `emails` and/or `userIds`: `title` (required), `body`, `url` (a page of the app a tap opens), `tag`. Returns `{ devices, sent, removed, failed }`. Through [`@xeplr/push`](https://www.npmjs.com/package/@xeplr/push), which the host sets up. |
 | `emailRead` | `email-read` | List messages, newest first, with `unread_only`, `limit` (1–1000, default 50), `since`, `from_equals`, `from_contains`, `subject_contains`, `body: 'full' \| 'text' \| 'none'`, optional NDJSON spooling. |
 | `emailMove` | `email-move` | Move a message (`messageId`, `folder`) to `toFolder`. |
@@ -353,6 +355,30 @@ A job or a workflow step stores `connectionInfoId`, never a password. `resolveCo
 
 - **`resolver(id, { field, inputs })`** is the host's: a login, or `{ dbType, connection }`. It sees all the inputs, for a companion id such as BI's `dbInfoId`.
 - **An id that resolves to nothing is refused** (`CONNECTION_NOT_FOUND`), never replaced by a literal `connection`. An id with no resolver configured: `NO_CONNECTION_RESOLVER`.
+- **A list of items, each with its own connection** (`slack-send`'s `lines`): ids inside the items of a top-level list are resolved the same way, one level down. A refusal names the item (`slackConnectionInfoId, lines 2`).
+
+## Slack: `slack-send`
+
+The message comes **whole**: `message` is the design the Slack designer made
+(`@xeplr/ui-factory`'s document, `kind: 'xeplr-slack'`) — nothing is looked
+up by id. It is checked (`validateSlack`) and filled with `data` by the
+designer's own `fillSlack`, so what was previewed is what Slack gets; values
+never become Slack markup.
+
+```js
+{ name: 'slack-send', input: {
+  slackConnectionInfoId: 'shipping-bot',      // Settings → Connections: a bot or a webhook
+  channel: 'C0123',                           // a bot only; a webhook posts to its own channel
+  message: design,                            // from the Slack designer
+  data: '{trigger.body}',                     // fills {{fields}}
+  when: [{ field: 'current_status', op: 'eq', value: 'Delivered' }]
+} }
+```
+
+- **Several lines** — `lines: [{ label, message, slackConnectionInfoId, channel, when }]` — post each its own way with the same `data`; the number of lines is the caller's, so one step serves any of them. A line that fails does not stop the others.
+- **It fails when any line failed** (`SLACK_PARTLY_SENT`, or `SLACK_NOT_SENT` when none was), naming each, and the run keeps `{ sent, skipped, failed, lines }` all the same — a failed action's `err.output` is kept by `runAction`.
+- **Only when** ops: `eq`, `neq`, `contains`, `notContains`, `startsWith`, `gt`, `lt`, `notEmpty`, `isEmpty` (`slackWhen`).
+- Slack's "slow down" is waited out and a failed connection tried again (`@xeplr/utils` `slack`); `system.signal` stops the post and any wait; each post has 60 s.
 
 ## Calling an API: `http-request`
 

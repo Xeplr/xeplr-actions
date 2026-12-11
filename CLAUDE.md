@@ -7,8 +7,8 @@ uploader (rows → table) and the file formats. NOT a server: no routes, no migr
 ## Where things are
 - `index.js` — the public surface; every export points at one file below.
 - `lib/registry.js` — `register()` (validates `name`, `execute`, `event`, peer `requires`), `get/has/list/clear`.
-- `lib/runner.js` — `runAction()` (never throws; `applySchema` + `coerceScalars()` + `withTimeout()` + `finish()`), `previewAction()`, `PREVIEW_ROWS`.
-- `lib/connections.js` — `resolveConnections()`, `connectionFieldFor()`: `*ConnectionInfoId` → `*Connection` via a host resolver.
+- `lib/runner.js` — `runAction()` (never throws; a failed action's `err.output` is kept; `applySchema` + `coerceScalars()` + `withTimeout()` + `finish()`), `previewAction()`, `PREVIEW_ROWS`.
+- `lib/connections.js` — `resolveConnections()`, `connectionFieldFor()`: `*ConnectionInfoId` → `*Connection` via a host resolver; also inside the items of a top-level list (one level).
 - `lib/errors.js` — `ActionNotRegisteredError`, `ActionMissingDependencyError`, `TransientError`.
 - `lib/dataDir.js` — re-export of `@xeplr/db`'s `dataDir` (XEPLR_DATA_DIR, per-tenant folders).
 - `lib/fileNames.js` — `nameFrom()`, `plan()` (ifExists), `safeName()`, `nameInputs()`: how every writing action names files.
@@ -18,7 +18,7 @@ uploader (rows → table) and the file formats. NOT a server: no routes, no migr
   - `builtins/db/` — `fetch.js` (db-fetch, spools NDJSON/Parquet), `push.js` (db-push), `move.js` (db-move: `fetchStream` → `upload()` in one pass, `buildSourcePlan()`), `procedure.js`, `dump.js`, `list-*.js`, `describe.js`, `columns.js`.
   - `builtins/file/` — `upload.js` (file-upload: source → format → `upload()`), `read/list/move/delete.js`, `archive.js`, `s3-upload.js`.
   - `builtins/connectors/` — `shopify-analytics.js` (ShopifyQL, LIMIT/OFFSET pages), `google-sheets.js` (values.get pages, date columns), `meta-ads.js` (async Insights report, `flatRow`); `common.js` (`dayRange`, `connectionInputs`, `LIMIT_INPUTS`, `load` = `capRows` → `writeRows`).
-  - `builtins/email/*` (IMAP), `send-email.js` (a template → `@xeplr/email` `messagesFor` → `sendCopies()`: one send per copy, headers via the driver's 4th arg `extra`, never from input), `push-send.js`, `http-request.js`, `get-access-token.js`.
+  - `builtins/email/*` (IMAP), `send-email.js` (a template → `@xeplr/email` `messagesFor` → `sendCopies()`: one send per copy, headers via the driver's 4th arg `extra`, never from input), `push-send.js`, `slack-send.js` (a whole `xeplr-slack` design → ui-factory `fillSlack` → `@xeplr/utils` slack bot/webhook; `when` = `slackWhen`; `lines` = several, each its own connection; fails with `err.output`), `http-request.js`, `get-access-token.js`.
   - `builtins/data-operation.js` — filter/pick/compute/sort rows with @xeplr/expression-handler; `toHtml()`/`toText()`.
   - `builtins/export/table.js` (rows → csv/xlsx/pdf/parquet via `formats/writers`), `export/pages.js` (placed blocks → PDF).
   - `builtins/db/query.js`, `spawn-program.js` — comment-only placeholders (export `{}`).
