@@ -206,7 +206,7 @@ For `mode: 'table'` the source's declared column types (`getTableSchema`) are pa
 |---|---|
 | `sourceKind` | `database` · `files` · `google-sheets` · `shopify` · `meta-ads` |
 | `sourceConnectionInfoId` | The saved connection the source reads through: a database login, or an API connection for the services. The host swaps it for `sourceConnection` (and `sourceDbType`), as for every action. Files need none. |
-| `source` | The kind's own settings — what `sources.readerFor(kind).inputs` lists. `database`: `mode`, `table`, `sql`, `params`, `where` (as `db-move`). `files`: `sourceType`, `folder` + `pattern` (`sales_*.csv`; `*` and `?`, no case; empty = every file) or one `sourcePath`, `format`, `formatConfig` (as `file-upload`), `fileColumn` (default `source_file`). The services: their action's own report inputs (`spreadsheet`, `sheet`, `headerRow`; `dataset`, `measures`, `groupBy`, `timeGrain` or `shopifyql`; `adAccountIds`, `level`, `fields`, …). |
+| `source` | The kind's own settings — what `sources.readerFor(kind).inputs` lists. `database`: `mode`, `table`, `sql`, `params`, `where` (as `db-move`). `files`: `sourceType` (`local` or `sftp`, whose login is `sourceConnectionInfoId`), `folder` + `pattern` (`sales_*.csv`; `*` and `?`, no case; empty = every file) or one `sourcePath`, `format`, `formatConfig` (as `file-upload`), `fileColumn` (default `source_file`). The services: their action's own report inputs (`spreadsheet`, `sheet`, `headerRow`; `dataset`, `measures`, `groupBy`, `timeGrain` or `shopifyql`; `adAccountIds`, `level`, `fields`, …). |
 | `columns` | `[{ from, to }]`. Only listed columns are written, renamed; omitted = every column as it is. |
 | `targetDbType`, `targetConnection`, `targetTable` | The target, any driver (Postgres, MySQL, SQL Server, a DuckDB file). |
 | `writeMode`, `primaryKeys`, `staged`, `replaceFrom` | As `db-move`. |
@@ -875,7 +875,17 @@ Upserts need no index: they are staged and match keys in the move. A read-only o
 - **Only an exact shape is repaired:** the pieces must have the sheet's column counts (and the cells the last row's values would leave empty must be empty). Ordinary multi-line text never matches, so a genuine note with line breaks is never touched. On the client's real file: 11 of 11 cells, 465 of 465 rows, no recovered entry number duplicating an existing one.
 - `pastedRows.decodeOoxml`, `splitPastedRows(rec, headers)`, `expandPastedRows(rows)`, `scanForPastedRows(rows)` for other readers.
 
-File sources: only `local` is implemented (`path`). `sftp`, `sharepoint` and `google` are placeholders.
+File sources (`sourceType`):
+
+| source | reads | login |
+|---|---|---|
+| `local` | a file or folder inside the tenant's own folder (`lib/dataDir.js`) | none |
+| `sftp` | a file or folder on another server, over SSH (peer **`ssh2-sftp-client`**, `^13`) | a saved connection (`connectionInfoId`): `host`, `port` (22), `username`, `password` or `privateKey` (+ `passphrase`), **`hostKey`**, `timeoutMs` (20 s) |
+| `sharepoint`, `google` | — | placeholders, not implemented yet |
+
+**SFTP checks the server's key, always.** `hostKey` is the fingerprint `ssh-keygen -lf` prints (`SHA256:…`; several may be given, separated by spaces or commas). A connection without it is **refused** (`SFTP_HOST_KEY`), and the refusal names the key the server showed (`err.hostKey`) so a person can confirm it with the server's owner and paste it in; a key that does not match is refused as a possible man in the middle. Never trusted on first sight. Each call opens its own session and closes it — a stream when it ends, fails or is left early (a sample). Formats that seek (Excel, Parquet) read a local copy in the tenant's scratch folder, deleted once its rows are read. `listFiles`, `openStream`, `openPath`/`release`, `writeFile`, `moveFile`, `deleteFile`. **Outbound calls:** only to the server a company saved.
+
+The login is never in a step's input (which is stored with every run): `file-upload` takes `connectionInfoId`, swapped by the host for `connection` and merged under `sourceConfig`; `move` takes `sourceConnectionInfoId`. Tests: `test/builtins/file-sftp.test.js` against a real SFTP server (`SFTP_TEST_HOST`, `SFTP_TEST_PORT`, `SFTP_TEST_USER`, `SFTP_TEST_PASSWORD`, `SFTP_TEST_HOST_KEY`; locally `docker run -d -p 127.0.0.1:2223:22 atmoz/sftp "tester:<password>:1001:100:upload"`), skipped without them.
 
 ## Movement metadata (`xeplr_configs`)
 
