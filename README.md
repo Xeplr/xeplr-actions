@@ -140,6 +140,7 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `dbFetch` | `db-fetch` | Stream rows from a table (`mode: 'table'`) or SQL (`mode: 'query'`, `params`). On a form, **Read** is a choice of the two (`options`, any other value refused), the table is picked from the chosen database (`optionsFrom: 'tables'`, `dependsOn: 'dbInfoId'`: the host serves the list), and each choice asks only its own fields (`showWhen`). **Read has no default:** left unset, a step that gives SQL reads its SQL and one that names a table reads the table. Default `streaming_mode: true` → NDJSON file `{ filePath, format: 'jsonl', bytes, rows }`; with `format: 'parquet'` a folder of typed Parquet parts `{ filePath, format: 'parquet', parts, bytes, rows }` (see [Parquet](#parquet-the-hand-off-to-python-and-warehouses)); `false` → `{ rows, rowCount }`. |
 | `dbPush` | `db-push` | Write `rows`, or a `filePath` — NDJSON, a `.parquet` file or a folder of Parquet parts — into `targetTable` through the uploader. A Parquet source declares its column types, so the target gets them instead of types guessed from values. `primaryKeys` → upsert. |
 | `dbMove` | `db-move` | One window of rows from a source table, query or procedure into a target table in one streamed pass. See [db-move](#db-move). |
+| `move` | `move` | One window of rows into a table from **any kind of source** — a database (handed to `db-move`), files, Google Sheets, Shopify or Meta Ads — with the same mapping, write modes, log and counts. See [move: any source into a table](#move-any-source-into-a-table). |
 | `dbDump` | `db-dump` | A whole database to one backup file with its own dump program: `pg_dump -Fc` (Postgres, `.dump`) or `mysqldump` (MySQL, `.sql.gz`). See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
 | `dbProcedure` | `db-procedure` | Call a stored procedure; returns `{ rows, rowCount, procedure, sql }`. See [db-procedure](#db-procedure). |
 | `dbListTables` | `db-list-tables` | `{ tables }` — base tables in a schema/database. **SQL Server, no `schema` given:** a table outside the login's default schema is named `Schema.Table` (`HumanResources.Employee`), one in it stays bare (`AWBuildVersion`), so a name saved before means the same table. Views (`db-list-views`) and foreign keys follow the same rule, and the driver's `getTableSchema` and `quoteTable` (`[HumanResources].[Employee]`, used by `db-fetch` / `db-move` to read a picked table) accept it. Without this, reading the table looked in `dbo`: "Invalid object name 'Employee'". |
@@ -196,6 +197,29 @@ The db actions `db-fetch`, `db-push` and `db-procedure` accept a connection two 
 | `batchSize`, `concurrency` | Default 5000 and 4. |
 
 For `mode: 'table'` the source's declared column types (`getTableSchema`) are passed to the uploader instead of inferring from values. Returns the uploader result plus `{ movementId, writeMode, truncated, window, sourceSql }`. If `system.log(message, meta)` is supplied it receives one line per step (source, target, columns, write mode, window, SQL, each failed batch with a sample row's primary key, and a summary) — identifiers and counts only, never parameter values or row contents. `system.onProgress` is forwarded to the uploader.
+
+### move: any source into a table
+
+`move` is what a "Move data" screen runs: one action whatever the rows come from. `sourceKind` picks the reader; everything after the read is shared with `db-move` (`lib/move/write.js`): Replace empties the target first, Append, Upsert (refused without `primaryKeys`), `staged`, `replaceFrom`, the movement id on every row (for rollback), a line per failed batch with one row's key, and the summary line with every count.
+
+| input | meaning |
+|---|---|
+| `sourceKind` | `database` · `files` · `google-sheets` · `shopify` · `meta-ads` |
+| `sourceConnectionInfoId` | The saved connection the source reads through: a database login, or an API connection for the services. The host swaps it for `sourceConnection` (and `sourceDbType`), as for every action. Files need none. |
+| `source` | The kind's own settings — what `sources.readerFor(kind).inputs` lists. `database`: `mode`, `table`, `sql`, `params`, `where` (as `db-move`). `files`: `sourceType`, `sourcePath`, `format`, `formatConfig` (as `file-upload`). The services: their action's own report inputs (`spreadsheet`, `sheet`, `headerRow`; `dataset`, `measures`, `groupBy`, `timeGrain` or `shopifyql`; `adAccountIds`, `level`, `fields`, …). |
+| `columns` | `[{ from, to }]`. Only listed columns are written, renamed; omitted = every column as it is. |
+| `targetDbType`, `targetConnection`, `targetTable` | The target, any driver (Postgres, MySQL, SQL Server, a DuckDB file). |
+| `writeMode`, `primaryKeys`, `staged`, `replaceFrom` | As `db-move`. |
+| `window` | One window. The services read the days in `{ from, to }` (`to` not included); a database filters by `{ column, from, to }`. A job decides which window each run takes. |
+| `maxRows` | The most rows one run may load (`TOO_MANY_ROWS` past it). Not applied to a database source. |
+| `timeoutMs`, `movementId`, `batchSize`, `concurrency` | As elsewhere. |
+
+A `database` source goes to `db-move` unchanged, so its SQL, declared column types and logs are exactly `db-move`'s. Every other kind reads through the **same `read()` its own step uses** (`file-upload`, `google-sheets`, `shopify-analytics` and `meta-ads` each export `read(input, system)`), so a step and a movement never read one source two ways.
+
+**Samples and forms** — `require('@xeplr/actions').sources`:
+- `kinds()` → `[{ kind, label, connection }]` (`connection`: `'database'`, `'api'` or `null`);
+- `readerFor(kind)` → `{ kind, label, connection, inputs, read }`, `inputs` being the kind's own settings (no connection, target or limits) — what a form asks for;
+- `sample(kind, input, system, n)` → `{ columns, rows }`: the first `n` rows and their columns in first-seen order, then the read is stopped (its own signal is set and the iterator closed, so a service asks for no further page). `input` = the source settings plus `connection`. A database is sampled with a `LIMIT`ed query instead (`SAMPLE_BY_QUERY`).
 
 ### db-procedure
 
