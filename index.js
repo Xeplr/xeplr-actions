@@ -31,6 +31,12 @@ module.exports = {
   resolveConnections: require('./lib/connections').resolveConnections,
   connectionFieldFor: require('./lib/connections').connectionFieldFor,
 
+  // Senders for the notify step — functions registered as plugins:
+  //   registerSender({ name, label, kinds, inputSchema?, send })
+  //   senders() → [{ name, label, kinds, inputSchema }] (a line's "Send with")
+  registerSender: require('./lib/notify').registerSender,
+  senders:        require('./lib/notify').senders,
+
   // Errors
   ActionNotRegisteredError:     errors.ActionNotRegisteredError,
   ActionMissingDependencyError: errors.ActionMissingDependencyError,

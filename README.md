@@ -27,7 +27,7 @@ Everything else is an **optional peer**, required only when an action actually u
 | `nodemailer` (^10.0.13 — up to 10.0.5 has high-severity advisories) | `email-send` with its own connection |
 | `@xeplr/email` | `email-send` with `templateName` |
 | `@xeplr/push` | `push-send` (the host sets it up at boot: `push.init({ knex })`) |
-| `@xeplr/ui-factory` (1.28+), `@xeplr/utils` (2.3+) | `slack-send` (the Slack message model, and posting to Slack) |
+| `@xeplr/ui-factory` (1.28+; 1.29+ for `notify`), `@xeplr/utils` (2.3+) | `slack-send`, `notify` (the message models, and posting to Slack) |
 | `knex` | the knex meta store |
 | `mongodb`, `ssh2-sftp-client`, `exceljs` | declared; their drivers and sources are on the roadmap |
 
@@ -151,6 +151,8 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `fileUpload` | `file-upload` | Read a file (`sourceType`, `sourcePath`), parse it (`format`), load it into `targetTable` (`dbType`, `dbConnection`) as a New table, Append or Replace (`mode`, see [Import modes](#import-modes)). Passes `system.onProgress` (`{ rowsRead, batches, rowsWritten }`, per batch) and `system.signal` (stop) to the uploader, as `db-move` does. |
 | `sendEmail` | `email-send` | Send one message. See [Email](#email). |
 | `slackSend` | `slack-send` | A Slack message designed in the Slack designer (`@xeplr/ui-factory`), filled with `data`, posted through a saved Slack connection (`slackConnectionInfoId`): a **bot** into `channel`, or a **webhook** into its own channel. `when` — rules that must all hold, or nothing is posted (skipped). `lines` — several messages at once, each `{ message, slackConnectionInfoId, channel, when, label }` with the same `data`. Returns `{ sent, skipped, failed, lines }`. See [Slack](#slack-slack-send). |
+| `notify` | `notify` | A designed message — a **text** design or a Slack design from `@xeplr/ui-factory` — filled with `data` and posted by the **sender** each line names. `lines: [{ label, design, sender, when, …the sender's own fields }]`; senders are plugins (`registerSender`). Returns `{ sent, skipped, failed, lines }`. See [Notify](#notify-a-design-by-any-sender). |
+| `notifySlack` | `notify-slack` | The `slack` sender for `notify` (event `notify`, not a step): a bot into `channel` or a webhook, through a saved connection (`connectionInfoId`). |
 | `pushSend` | `push-send` | A push notification on people's phones and computers, even with the app closed, by `emails` and/or `userIds`: `title` (required), `body`, `url` (a page of the app a tap opens), `tag`. Returns `{ devices, sent, removed, failed }`. Through [`@xeplr/push`](https://www.npmjs.com/package/@xeplr/push), which the host sets up. |
 | `emailRead` | `email-read` | List messages, newest first, with `unread_only`, `limit` (1–1000, default 50), `since`, `from_equals`, `from_contains`, `subject_contains`, `body: 'full' \| 'text' \| 'none'`, optional NDJSON spooling. |
 | `emailMove` | `email-move` | Move a message (`messageId`, `folder`) to `toFolder`. |
@@ -379,6 +381,68 @@ never become Slack markup.
 - **It fails when any line failed** (`SLACK_PARTLY_SENT`, or `SLACK_NOT_SENT` when none was), naming each, and the run keeps `{ sent, skipped, failed, lines }` all the same — a failed action's `err.output` is kept by `runAction`.
 - **Only when** ops: `eq`, `neq`, `contains`, `notContains`, `startsWith`, `gt`, `lt`, `notEmpty`, `isEmpty` (`slackWhen`).
 - Slack's "slow down" is waited out and a failed connection tried again (`@xeplr/utils` `slack`); `system.signal` stops the post and any wait; each post has 60 s.
+
+## Notify: a design, by any sender
+
+`notify` posts a **design** (`@xeplr/ui-factory` 1.29+: a text design
+`xeplr-text`, or a Slack design `xeplr-slack`) filled with `data`, by the
+**sender** each line names. Senders are **plugins**: functions registered by
+name, so a new way to send (a text message, a chat app) is one
+`registerSender` call, not a new step.
+
+```js
+var { register, registerSender, builtins } = require('@xeplr/actions');
+register(builtins.notify);
+register(builtins.notifySlack);          // the `slack` sender
+
+{ name: 'notify', input: {
+  data: '{trigger.body}',
+  lines: [
+    { label: 'Shipping', design: textDesign, sender: 'slack',
+      connectionInfoId: 'shipping-bot', channel: 'C0123',          // the slack sender's own fields
+      when: [{ field: 'current_status', op: 'eq', value: 'DELIVERED' }] }
+  ]
+} }
+```
+
+- **A line**: `design` (handed over whole, never looked up), `sender`, `when`
+  (only-when rules, as `slack-send`'s) and the sender's own fields. A
+  `connectionInfoId` in a line is resolved by the host into `connection`,
+  like any step's, and never kept in the run.
+- **Filling** is the designers' own code: `fillText` (plain words, values as
+  they are) or `fillSlack`. A sender is handed `{ message, design, data, line,
+  signal, log }` — `message` is `{ text }` for a text design — and only after
+  "only when" held, the sender exists and it posts that kind of design.
+- **The `slack` sender** posts a text design's words with `&`, `<` and `>`
+  escaped (a value `<!channel>` pings nobody), a Slack design as `slack-send`
+  does; a bot into `channel`, a webhook into its own. One copy of the posting
+  code (`lib/notify/slackPost.js`) for both.
+- **Failing**: a line that fails does not stop the others; the step fails
+  naming each (`NOTIFY_PARTLY_SENT` / `NOTIFY_NOT_SENT`) and keeps `{ sent,
+  skipped, failed, lines }`. Refusals per line: `SENDER_NOT_FOUND`,
+  `NOTIFY_INVALID` (no design, or a kind the sender does not post),
+  `TEXT_INVALID`, `CHANNEL_MISSING`. `system.signal` stops it; 60 s per step.
+
+### A sender of your own — `registerSender`
+
+```js
+registerSender({
+  name: 'sms',                           // a line's `sender`
+  label: 'Text message',                 // what a person picks
+  kinds: ['xeplr-text'],                 // the designs it posts; others are refused before it is called
+  inputSchema: [{ name: 'to', type: 'string', description: 'The phone number' }],   // a line's own fields
+  send: async function({ message, line, signal }) {
+    await gateway.send(line.to, message.text, { signal });   // escape for where it posts
+    return { channel: line.to };
+  }
+});
+
+senders();   // → [{ name, label, kinds, inputSchema }] — a line's "Send with" dropdown
+```
+
+A sender is kept in the one registry as the action `notify-<name>` with
+`event: 'notify'`, so it is listed with the other functions and never offered
+as a step.
 
 ## Calling an API: `http-request`
 
