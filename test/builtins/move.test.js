@@ -88,25 +88,22 @@ test('files → Postgres: columns renamed, an unlisted one left out, every row i
   assert.ok(r.lines.some(function(l) { return /^Done — 3 loaded/.test(l); }), r.lines.join('\n'));
 });
 
-test('files: Append adds, Replace empties first, Upsert updates by its key', async function() {
+test('files: the same file again is not loaded twice; Replace loads it again; an upsert is refused', async function() {
   var table = tempTable('mv_modes');
-  var first = await writeFile('a.csv', CSV);
-  var src = { sourceType: 'local', sourcePath: first, format: 'csv' };
+  var src = { sourceType: 'local', sourcePath: await writeFile('a.csv', CSV), format: 'csv' };
   assert.strictEqual((await run({ sourceKind: 'files', source: src, targetTable: table })).result.status, 'success');
-  assert.strictEqual((await run({ sourceKind: 'files', source: src, targetTable: table, writeMode: 'append' })).result.status, 'success');
-  assert.strictEqual((await rowsOf(table)).length, 6);
+  var again = await run({ sourceKind: 'files', source: src, targetTable: table, writeMode: 'append' });
+  assert.strictEqual(again.result.output.completed, 0);
+  assert.strictEqual((await rowsOf(table)).length, 3);
 
   var rep = await run({ sourceKind: 'files', source: src, targetTable: table, writeMode: 'replace' });
   assert.strictEqual(rep.result.status, 'success', rep.result.error && rep.result.error.message);
   assert.strictEqual(rep.result.output.truncated, true);
   assert.strictEqual((await rowsOf(table)).length, 3);
 
-  var changed = await writeFile('b.csv', ['sku,name,price,note', 'A2,Gadget,99,y', 'A4,Thing,1,w'].join('\n'));
-  var up = await run({ sourceKind: 'files', source: { sourceType: 'local', sourcePath: changed, format: 'csv' },
-    targetTable: table, writeMode: 'upsert', primaryKeys: ['sku'] });
-  assert.strictEqual(up.result.status, 'success', up.result.error && up.result.error.message);
-  var rows = await rowsOf(table, 'sku');
-  assert.deepStrictEqual(rows.map(function(x) { return [x.sku, Number(x.price)]; }), [['A1', 10.5], ['A2', 99], ['A3', 7.25], ['A4', 1]]);
+  var up = await run({ sourceKind: 'files', source: src, targetTable: table, writeMode: 'upsert', primaryKeys: ['sku'] });
+  assert.strictEqual(up.result.status, 'failed');
+  assert.strictEqual(up.result.error.code, 'FILES_NO_UPSERT');
 });
 
 test('files → a DuckDB file: the same path writes any target', async function() {
@@ -165,7 +162,8 @@ test('refused before anything is read: an unknown kind, a service with no connec
   var noConn = await run({ sourceKind: 'shopify', source: { dataset: 'sessions', measures: ['sessions'] }, targetTable: table });
   assert.strictEqual(noConn.result.error.code, 'CONNECTION_REQUIRED');
   var file = await writeFile('items.csv', CSV);
-  var noKey = await run({ sourceKind: 'files', source: { sourceType: 'local', sourcePath: file, format: 'csv' }, targetTable: table, writeMode: 'upsert' });
+  var noKey = await run({ sourceKind: 'google-sheets', sourceConnection: { baseUrl: 'https://sheets.googleapis.com/v4' },
+    source: { spreadsheet: 'x' }, targetTable: table, writeMode: 'upsert' });
   assert.match(noKey.result.error.message, /upsert" requires primaryKeys/);
   assert.strictEqual((await pool.query("SELECT to_regclass($1) AS t", [table])).rows[0].t, null, 'no table was made');
 });
@@ -186,6 +184,6 @@ test('kinds: every source kind, and what each asks for', function() {
   var sheets = sources.readerFor('google-sheets').inputs.map(function(f) { return f.name; });
   assert.deepStrictEqual(sheets, ['spreadsheet', 'sheet', 'headerRow']);
   var files = sources.readerFor('files').inputs.map(function(f) { return f.name; });
-  assert.deepStrictEqual(files, ['sourceType', 'sourcePath', 'sourceConfig', 'format', 'formatConfig']);
+  assert.deepStrictEqual(files, ['sourceType', 'sourcePath', 'sourceConfig', 'format', 'formatConfig', 'folder', 'pattern', 'fileColumn']);
   assert.ok(!sources.readerFor('shopify').inputs.some(function(f) { return f.name === 'targetTable' || f.name === 'connection'; }));
 });

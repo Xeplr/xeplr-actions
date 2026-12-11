@@ -27,7 +27,10 @@ function ours(fks) {
 
 var DDL = [
   'CREATE TABLE xa_fk_customers (id int PRIMARY KEY, name varchar(40))',
-  'CREATE TABLE xa_fk_orders (id int, region varchar(10), customer_id int REFERENCES xa_fk_customers(id), PRIMARY KEY (id, region))',
+  // A table-level FOREIGN KEY, not an inline REFERENCES: MySQL before 9.0
+  // parses an inline one and ignores it, so the key would not exist there.
+  'CREATE TABLE xa_fk_orders (id int, region varchar(10), customer_id int, PRIMARY KEY (id, region), ' +
+    'FOREIGN KEY (customer_id) REFERENCES xa_fk_customers(id))',
   'CREATE TABLE xa_fk_lines (line int PRIMARY KEY, order_id int, region varchar(10), ' +
     'FOREIGN KEY (order_id, region) REFERENCES xa_fk_orders(id, region))'
 ];
