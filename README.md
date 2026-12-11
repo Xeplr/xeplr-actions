@@ -140,6 +140,7 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `dbFetch` | `db-fetch` | Stream rows from a table (`mode: 'table'`) or SQL (`mode: 'query'`, `params`). On a form, **Read** is a choice of the two (`options`, any other value refused), the table is picked from the chosen database (`optionsFrom: 'tables'`, `dependsOn: 'dbInfoId'`: the host serves the list), and each choice asks only its own fields (`showWhen`). **Read has no default:** left unset, a step that gives SQL reads its SQL and one that names a table reads the table. Default `streaming_mode: true` → NDJSON file `{ filePath, format: 'jsonl', bytes, rows }`; with `format: 'parquet'` a folder of typed Parquet parts `{ filePath, format: 'parquet', parts, bytes, rows }` (see [Parquet](#parquet-the-hand-off-to-python-and-warehouses)); `false` → `{ rows, rowCount }`. |
 | `dbPush` | `db-push` | Write `rows`, or a `filePath` — NDJSON, a `.parquet` file or a folder of Parquet parts — into `targetTable` through the uploader. A Parquet source declares its column types, so the target gets them instead of types guessed from values. `primaryKeys` → upsert. |
 | `dbMove` | `db-move` | One window of rows from a source table, query or procedure into a target table in one streamed pass. See [db-move](#db-move). |
+| `move` | `move` | One window of rows into a table from **any kind of source** — a database (handed to `db-move`), files, Google Sheets, Shopify or Meta Ads — with the same mapping, write modes, log and counts. See [move: any source into a table](#move-any-source-into-a-table). |
 | `dbDump` | `db-dump` | A whole database to one backup file with its own dump program: `pg_dump -Fc` (Postgres, `.dump`) or `mysqldump` (MySQL, `.sql.gz`). See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
 | `dbProcedure` | `db-procedure` | Call a stored procedure; returns `{ rows, rowCount, procedure, sql }`. See [db-procedure](#db-procedure). |
 | `dbListTables` | `db-list-tables` | `{ tables }` — base tables in a schema/database. **SQL Server, no `schema` given:** a table outside the login's default schema is named `Schema.Table` (`HumanResources.Employee`), one in it stays bare (`AWBuildVersion`), so a name saved before means the same table. Views (`db-list-views`) and foreign keys follow the same rule, and the driver's `getTableSchema` and `quoteTable` (`[HumanResources].[Employee]`, used by `db-fetch` / `db-move` to read a picked table) accept it. Without this, reading the table looked in `dbo`: "Invalid object name 'Employee'". |
@@ -191,11 +192,36 @@ The db actions `db-fetch`, `db-push` and `db-procedure` accept a connection two 
 | `window` | `{ column, from, to }` → `column >= from AND column < to` (a null edge is left out). `{ columns: [{ column, from }] }` → OR of `column >= from` (null `from`s left out). For a procedure: `{ from, to, fromParam, toParam }`, passed as parameters. A window with none of `column`, `columns`, `fromParam`, `toParam` is treated as no window. |
 | `where` | Raw SQL condition, ANDed with the window in parentheses, run on the source. Not parameterised. Ignored for `mode: 'procedure'`. |
 | `replaceFrom` | `{ column }` with `staged`: the final move deletes target rows from the earliest staged value of `column` on, before inserting the staged ones — see [Staged loads](#staged-loads). |
-| `staged` | `true`: write into `<targetTable>__xeplr_staging` and move it into the target in one transaction at the end (see [Staged loads](#staged-loads)). DuckDB targets only. Default `false`, except that **every DuckDB upsert is staged** whatever this says. |
+| `staged` | `true`: write into `<targetTable>__xeplr_staging` and move it into the target in one transaction at the end (see [Staged loads](#staged-loads)). Every target; an upsert is staged on DuckDB only. Default `false`, except that **every DuckDB upsert is staged** whatever this says. |
 | `movementId` | Correlation key. Default `system.occurrenceId`, else `mv_<id>`. |
 | `batchSize`, `concurrency` | Default 5000 and 4. |
 
 For `mode: 'table'` the source's declared column types (`getTableSchema`) are passed to the uploader instead of inferring from values. Returns the uploader result plus `{ movementId, writeMode, truncated, window, sourceSql }`. If `system.log(message, meta)` is supplied it receives one line per step (source, target, columns, write mode, window, SQL, each failed batch with a sample row's primary key, and a summary) — identifiers and counts only, never parameter values or row contents. `system.onProgress` is forwarded to the uploader.
+
+### move: any source into a table
+
+`move` is what a "Move data" screen runs: one action whatever the rows come from. `sourceKind` picks the reader; everything after the read is shared with `db-move` (`lib/move/write.js`): Replace empties the target first, Append, Upsert (refused without `primaryKeys`), `staged`, `replaceFrom`, the movement id on every row (for rollback), a line per failed batch with one row's key, and the summary line with every count.
+
+| input | meaning |
+|---|---|
+| `sourceKind` | `database` · `files` · `google-sheets` · `shopify` · `meta-ads` |
+| `sourceConnectionInfoId` | The saved connection the source reads through: a database login, or an API connection for the services. The host swaps it for `sourceConnection` (and `sourceDbType`), as for every action. Files need none. |
+| `source` | The kind's own settings — what `sources.readerFor(kind).inputs` lists. `database`: `mode`, `table`, `sql`, `params`, `where` (as `db-move`). `files`: `sourceType` (`local` or `sftp`, whose login is `sourceConnectionInfoId`), `folder` + `pattern` (`sales_*.csv`; `*` and `?`, no case; empty = every file) or one `sourcePath`, `format`, `formatConfig` (as `file-upload`), `fileColumn` (default `source_file`). The services: their action's own report inputs (`spreadsheet`, `sheet`, `headerRow`; `dataset`, `measures`, `groupBy`, `timeGrain` or `shopifyql`; `adAccountIds`, `level`, `fields`, …). |
+| `columns` | `[{ from, to }]`. Only listed columns are written, renamed; omitted = every column as it is. |
+| `targetDbType`, `targetConnection`, `targetTable` | The target, any driver (Postgres, MySQL, SQL Server, a DuckDB file). |
+| `writeMode`, `primaryKeys`, `staged`, `replaceFrom` | As `db-move`. |
+| `window` | One window. The services read the days in `{ from, to }` (`to` not included); a database filters by `{ column, from, to }`. A job decides which window each run takes. |
+| `maxRows` | The most rows one run may load (`TOO_MANY_ROWS` past it). Not applied to a database source. |
+| `timeoutMs`, `movementId`, `batchSize`, `concurrency` | As elsewhere. |
+
+**Files are loaded once each.** A run takes the matching files not loaded into this table before, known by path, size and modified time, and reads them one after another into one load; every row carries its file's path in `fileColumn` (added after the mapping, so a mapping cannot leave it out; a file with its own column of that name is refused, `FILE_COLUMN_TAKEN`). A file that changed is loaded again and **replaces only its own rows**; the rows and the record of loaded files land in one transaction (`replaceFiles`, see [Staged loads](#staged-loads)). Nothing new: the run says so and leaves the target untouched. `writeMode: 'replace'` loads every matching file again and starts the record over. **Upsert is refused for files** (`FILES_NO_UPSERT`): replacing a changed file's rows is already how they stay current. The result lists the `files` it loaded.
+
+A `database` source goes to `db-move` unchanged, so its SQL, declared column types and logs are exactly `db-move`'s. Every other kind reads through the **same `read()` its own step uses** (`file-upload`, `google-sheets`, `shopify-analytics` and `meta-ads` each export `read(input, system)`), so a step and a movement never read one source two ways.
+
+**Samples and forms** — `require('@xeplr/actions').sources`:
+- `kinds()` → `[{ kind, label, connection }]` (`connection`: `'database'`, `'api'` or `null`);
+- `readerFor(kind)` → `{ kind, label, connection, inputs, read }`, `inputs` being the kind's own settings (no connection, target or limits) — what a form asks for;
+- `sample(kind, input, system, n)` → `{ columns, rows }`: the first `n` rows and their columns in first-seen order, then the read is stopped (its own signal is set and the iterator closed, so a service asks for no further page). `input` = the source settings plus `connection`. A database is sampled with a `LIMIT`ed query instead (`SAMPLE_BY_QUERY`).
 
 ### db-procedure
 
@@ -772,7 +798,11 @@ With `staged: true` a load **never writes into its target while it runs**. Batch
 - **A range** (`replaceFrom: { column }`, staged append only, no `primaryKeys`) replaces the target's rows from **the earliest staged value** of `column` on by the staged ones, in the same one transaction: *re-load the last N days*, for a table with no key or a date with no time, where reading "past the latest" would duplicate today on every run. The caller reads the source from its cutoff; the boundary is taken from what that read brought, never from a date passed in, because a cutoff computed elsewhere sits a time zone away (a `DATE` read as UTC midnight here, compared at local midnight at the source) and a day deleted but not read back is lost. Nothing staged deletes nothing. `merged.replaced` is the rows deleted.
 - **Cost** is one statement at the end. Measured with 50 lakh staged rows into 50 crore: append 0.3 s (independent of the target's size), upsert 0.4–7 s depending on how widely the replaced keys are spread.
 
-A driver opts in by implementing `prepareStaging`, `mergeStaged`, `dropStaging` and `committedMovement`; `upload` refuses `staged` for one that does not. A driver that sets `stagesUpserts: true` (DuckDB) has every upsert staged, asked or not.
+**Every database stages** — DuckDB in `duckdb.js`, Postgres, MySQL and SQL Server through one shared `drivers/db/staging.js` (staging table `LIKE` the target, with its NOT NULL and CHECK constraints): a staged append, a whole-table Replace, a range (`replaceFrom`) and changed files (`replaceFiles`, below). A **staged upsert is DuckDB's alone** (it matches keys in the move because its files keep no index); the server databases upsert through their unique index, and `upload` refuses `staged` with `primaryKeys` there. The `__xeplr_loads` ledger is DuckDB's.
+
+**Changed files** — `replaceFiles: { column, sourceType, files: [{ path, size, modified }], all? }`, staged, no `primaryKeys`: the one transaction deletes the target rows whose `column` holds one of these paths, moves the staged rows in, and records each file in **`__xeplr_files`** (`target_table`, `source_type`, `file_path`, `file_size`, `file_modified`, `movement_id`, `loaded_at`) — so the rows and the record of what was loaded never disagree, even after a crash. `all: true` (the table was emptied for this load) starts the record over. `drivers/db/staging.js loadedFiles(driver, pool, table, placeholder)` reads it back. Tested on all four databases (`test/move-files.test.js`), including a move that fails on its last statement and leaves both the rows and the record as they were.
+
+A driver opts in by implementing `prepareStaging`, `mergeStaged`, `dropStaging` (and `committedMovement` for the ledger); `upload` refuses `staged` for one that does not. A driver that sets `stagesUpserts: true` (DuckDB) has every upsert staged, asked or not.
 
 ### Import modes
 
@@ -793,7 +823,7 @@ On Postgres, MySQL and SQL Server the staging table is shaped like the target (`
 
 ### The uploader's own tables
 
-Beside the tables it loads, the uploader makes three of its own: `<table>_import_errors` (refused rows), `<table>__xeplr_staging` (a staged load in progress) and, in a DuckDB file, `__xeplr_loads` (its ledger). `isInternalTable(name)` (also accepts a listing row `{ name }`) says whether a table is one of these, so an app listing a database's tables for people to pick from can leave them out. They still exist and are read where they belong.
+Beside the tables it loads, the uploader makes its own: `<table>_import_errors` (refused rows), `<table>__xeplr_staging` (a staged load in progress), in a DuckDB file `__xeplr_loads` (its ledger), and `__xeplr_files` (the files a file movement loaded, per table). `isInternalTable(name)` (also accepts a listing row `{ name }`) says whether a table is one of these, so an app listing a database's tables for people to pick from can leave them out. They still exist and are read where they belong.
 
 It also adds its own columns to every table it loads: `__xeplr_id__` (Postgres, MySQL, SQL Server) and `__xeplr_movement_id__` (every target), the row's id and the load that wrote it. `isInternalColumn(name)` (or `{ name }`) says whether a column is one of these. **They are never carried into another table:** when a loaded table is loaded somewhere else (an import copied into a cube's warehouse, a move between databases), the uploader drops them from the target's columns, whether inferred from the rows or declared by the caller, and the new load stamps its own. Carried along, they clashed with the target's own column (`Column with name __xeplr_movement_id__ already exists`) and would have marked rows with a load that never wrote them.
 
@@ -845,7 +875,17 @@ Upserts need no index: they are staged and match keys in the move. A read-only o
 - **Only an exact shape is repaired:** the pieces must have the sheet's column counts (and the cells the last row's values would leave empty must be empty). Ordinary multi-line text never matches, so a genuine note with line breaks is never touched. On the client's real file: 11 of 11 cells, 465 of 465 rows, no recovered entry number duplicating an existing one.
 - `pastedRows.decodeOoxml`, `splitPastedRows(rec, headers)`, `expandPastedRows(rows)`, `scanForPastedRows(rows)` for other readers.
 
-File sources: only `local` is implemented (`path`). `sftp`, `sharepoint` and `google` are placeholders.
+File sources (`sourceType`):
+
+| source | reads | login |
+|---|---|---|
+| `local` | a file or folder inside the tenant's own folder (`lib/dataDir.js`) | none |
+| `sftp` | a file or folder on another server, over SSH (peer **`ssh2-sftp-client`**, `^13`) | a saved connection (`connectionInfoId`): `host`, `port` (22), `username`, `password` or `privateKey` (+ `passphrase`), **`hostKey`**, `timeoutMs` (20 s) |
+| `sharepoint`, `google` | — | placeholders, not implemented yet |
+
+**SFTP checks the server's key, always.** `hostKey` is the fingerprint `ssh-keygen -lf` prints (`SHA256:…`; several may be given, separated by spaces or commas). A connection without it is **refused** (`SFTP_HOST_KEY`), and the refusal names the key the server showed (`err.hostKey`) so a person can confirm it with the server's owner and paste it in; a key that does not match is refused as a possible man in the middle. Never trusted on first sight. Each call opens its own session and closes it — a stream when it ends, fails or is left early (a sample). Formats that seek (Excel, Parquet) read a local copy in the tenant's scratch folder, deleted once its rows are read. `listFiles`, `openStream`, `openPath`/`release`, `writeFile`, `moveFile`, `deleteFile`. **Outbound calls:** only to the server a company saved.
+
+The login is never in a step's input (which is stored with every run): `file-upload` takes `connectionInfoId`, swapped by the host for `connection` and merged under `sourceConfig`; `move` takes `sourceConnectionInfoId`. Tests: `test/builtins/file-sftp.test.js` against a real SFTP server (`SFTP_TEST_HOST`, `SFTP_TEST_PORT`, `SFTP_TEST_USER`, `SFTP_TEST_PASSWORD`, `SFTP_TEST_HOST_KEY`; locally `docker run -d -p 127.0.0.1:2223:22 atmoz/sftp "tester:<password>:1001:100:upload"`), skipped without them.
 
 ## Movement metadata (`xeplr_configs`)
 

@@ -123,9 +123,9 @@ test('Replace stopped midway leaves the table exactly as it was', async function
   } finally { await duckdb.close(pool); }
 });
 
-test('a server database stages only a whole-table Replace — any other staged load is refused before it starts', async function() {
+test('a server database does not stage an upsert — refused before it starts', async function() {
   await assert.rejects(upload({ source: rowsOf([]), driver: postgres, connection: { host: 'unused' }, targetTable: 't',
-    movementId: 'm', queue: {}, staged: true }), /staged only to replace a whole table/);
+    movementId: 'm', queue: {}, staged: true, primaryKeys: ['sku'] }), /an upsert is not staged/);
 });
 
 test('compareToTable: matched, in the file only (refused), in the table only (left empty, or required)', async function() {
@@ -241,11 +241,11 @@ test('Postgres Replace whose final move fails: the transaction is undone and the
   }
 });
 
-test('Postgres mergeStaged moves only a whole-table replace', { skip: noPg }, async function() {
+test('Postgres mergeStaged refuses a staged upsert', { skip: noPg }, async function() {
   var pool = await postgres.connect(PG);
   try {
     await assert.rejects(postgres.mergeStaged(pool, { targetTable: 't', columns: [], primaryKeys: ['k'] }),
-      /replaces the whole table here/);
+      /a staged upsert is not offered/);
   } finally { await postgres.close(pool); }
 });
 

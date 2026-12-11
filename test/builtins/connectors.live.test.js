@@ -167,3 +167,53 @@ nodeTest('a stopped run stops: no more pages are asked for', { skip: (SHOPIFY_SK
     assert.ok(!r.lines.some(function(l) { return /^Page 1|^Rows /.test(l); }), r.lines.join('\n'));
   } finally { await drop(table); }
 });
+
+// THE SAME READERS THROUGH THE move ACTION — what Move data runs: the source
+// settings in `source`, the connection as sourceConnection, a column mapping.
+function sheetsConnection() {
+  return { baseUrl: 'https://sheets.googleapis.com/v4', auth: { type: 'serviceAccount', key: fs.readFileSync(e.GOOGLE_TEST_SA_KEY_FILE, 'utf8'),
+    scope: 'https://www.googleapis.com/auth/spreadsheets.readonly' } };
+}
+
+async function moveRun(input) {
+  return run(builtins.move, Object.assign({ targetDbType: 'postgres', targetConnection: CONN }, input));
+}
+
+nodeTest('move: Shopify through the move action — a sample, then a window of days with a mapping', { skip: SHOPIFY_SKIP || false }, async function() {
+  var source = { report: 'pick', dataset: 'sessions', measures: ['sessions'], timeGrain: 'day' };
+  var sample = await actions.sources.sample('shopify', Object.assign({ connection: shopifyConnection(), since: '2026-11-01', until: '2026-11-03' }, source), {}, 2);
+  assert.strictEqual(sample.rows.length, 2);
+  assert.ok(sample.columns.indexOf('day') !== -1, sample.columns.join(', '));
+  var table = tempTable('move_shopify');
+  try {
+    var r = await moveRun({ sourceKind: 'shopify', sourceConnection: shopifyConnection(), source: source,
+      window: { from: '2026-11-01', to: '2026-11-08' }, columns: [{ from: 'day', to: 'on_day' }, { from: 'sessions' }], targetTable: table });
+    assert.strictEqual(r.result.status, 'success', r.result.error && r.result.error.message);
+    var rows = await rowsOf(table);
+    assert.strictEqual(rows.length, 7);
+    assert.ok('on_day' in rows[0] && !('day' in rows[0]));
+  } finally { await drop(table); }
+});
+
+nodeTest('move: Google Sheets through the move action', { skip: GOOGLE_SKIP || false }, async function() {
+  var source = { spreadsheet: e.GOOGLE_TEST_SHEET, sheet: e.GOOGLE_TEST_TAB || '' };
+  var sample = await actions.sources.sample('google-sheets', Object.assign({ connection: sheetsConnection() }, source), {}, 3);
+  assert.ok(sample.rows.length > 0 && sample.columns.length > 0);
+  var table = tempTable('move_sheets');
+  try {
+    var r = await moveRun({ sourceKind: 'google-sheets', sourceConnection: sheetsConnection(), source: source, writeMode: 'replace', targetTable: table });
+    assert.strictEqual(r.result.status, 'success', r.result.error && r.result.error.message);
+    assert.ok((await rowsOf(table)).length >= sample.rows.length);
+  } finally { await drop(table); }
+});
+
+nodeTest('move: Meta Ads through the move action', { skip: META_SKIP || false }, async function() {
+  var table = tempTable('move_meta');
+  try {
+    var r = await moveRun({ sourceKind: 'meta-ads',
+      sourceConnection: { baseUrl: 'https://graph.facebook.com/' + e.META_TEST_API_VERSION, auth: { type: 'bearer', token: e.META_TEST_TOKEN } },
+      source: { adAccountIds: [e.META_TEST_AD_ACCOUNT], level: 'campaign', fields: ['spend', 'impressions'], timeIncrement: '1' },
+      targetTable: table });
+    assert.strictEqual(r.result.status, 'success', r.result.error && r.result.error.message);
+  } finally { await drop(table); }
+});

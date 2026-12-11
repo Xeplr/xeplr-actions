@@ -48,6 +48,10 @@ module.exports = {
   //   register(builtins.fileUpload({ metaKnex }));     ← factory-shaped when config is needed
   builtins:      builtins,
 
+  // Source kinds for the move action: kinds(), readerFor(kind) (its inputs
+  // and read), sample(kind, input, system, n). See lib/move/readers.js.
+  sources:       require('./lib/move/readers'),
+
   // Primitives (used internally by actions and exposed for consumers writing
   // their own — e.g. a UI wizard showing inferred columns from a CSV sample
   // before actually committing to an import).
