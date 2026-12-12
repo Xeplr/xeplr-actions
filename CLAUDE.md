@@ -16,7 +16,7 @@ uploader (rows → table) and the file formats. NOT a server: no routes, no migr
 - `lib/signIn.js` — `tokenFor()`: API tokens (`login`, `oauth2`, `oauth2-refresh` = browser sign-in's refresh token, `jwt` = Google service account), kept in Redis (sealed) when `XEPLR_RUNS_STORE=redis`; `fromConnection()` maps a connection's `auth`.
 - `lib/apiCall.js` — `send()` / `json()`: one API call (address on the connection, sign-in, retries, 401 renewal, stop). Used by `http-request` and the connectors.
 - `lib/builtins/index.js` — the catalogue of built-in action modules (keys like `dbMove`, `fileUpload`).
-  - `builtins/move.js` — the `move` action: `sourceKind` → `move/readers.js` reader → mapping → `capRows` → `move/write.js`; `database` is handed to db-move unchanged (`dbMoveInput`).
+  - `builtins/move.js` — the `move` action: `sourceKind` → `move/readers.js` reader → `capRows` → the host's change (`move/change.js`) → mapping → `move/write.js`; `database` is handed to db-move unchanged (`dbMoveInput`).
   - `builtins/db/` — `fetch.js` (db-fetch, spools NDJSON/Parquet), `push.js` (db-push), `move.js` (db-move: `fetchStream` → `move/write.js writeMoved` in one pass, `buildSourcePlan()`), `procedure.js`, `dump.js`, `list-*.js`, `describe.js`, `columns.js`.
   - `builtins/file/` — `upload.js` (file-upload: `read()` = source → format, stream closed when its rows stop being read (`closing`), a path-mode copy released (`released`); then `upload()`), `read/list/move/delete.js`, `archive.js`, `s3-upload.js`.
   - `builtins/connectors/` — `shopify-analytics.js` (ShopifyQL, LIMIT/OFFSET pages), `google-sheets.js` (values.get pages, date columns), `meta-ads.js` (async Insights report, `flatRow`) — each exports `read(input, system)` (the rows alone, used by its `execute` and by `move`); `common.js` (`dayRange`, `connectionInputs`, `LIMIT_INPUTS`, `load` = `capRows` → `writeRows`).
@@ -24,6 +24,7 @@ uploader (rows → table) and the file formats. NOT a server: no routes, no migr
   - `builtins/data-operation.js` — filter/pick/compute/sort rows with @xeplr/expression-handler; `toHtml()`/`toText()`.
   - `builtins/export/table.js` (rows → csv/xlsx/pdf/parquet via `formats/writers`), `export/pages.js` (placed blocks → PDF).
   - `builtins/db/query.js`, `spawn-program.js` — comment-only placeholders (export `{}`).
+- `lib/move/change.js` — the host's change on the way: `changeOf(system)` (`system.changeRows`, a function, never input), `changedAndMapped(rows, change, mapping)` (read → change → mapping), `mapped`. Used by move.js (each file on its own) and db/move.js (reads every column when changing).
 - `lib/move/readers.js` — source kinds (exported as `sources`): `kinds()`, `readerFor(kind)` (`{ kind, label, connection, inputs, read }`), `sample(kind, input, system, n)` (first n rows + columns, then stops the read). `lib/move/files.js` — files as a source: `listSourceFiles()` (folder + pattern or one file → path/size/modified), `pickNew()` (not loaded or changed), `rowsOfFiles()` (one after another, file column added). `lib/move/write.js` — the write half of every movement: `writeMoved(ctx, { …, open })` (Replace truncate → `open()` → queue + failed-batch lines → `upload()` → summary line), `checkWriteMode`, `rowIdentity`, `truncateIfExists`.
 - `lib/drivers/db/index.js` — `getDriver(type)`, `checkDriverRequires()`; `postgres|mysql|mssql|duckdb` (+ `mongo` stub).
   - `postgres.js`, `mysql.js`, `mssql.js`, `duckdb.js` — one common interface: `connect/query/close`, `fetchStream()` (async generator), `build*Sql()`, `coerceValue()`, `getTableSchema()`, `list*()`, `describeDatabase()`, `ensureMovementColumn/ensureUpsertIndex`, `rollbackMovement()`, staging hooks.
@@ -64,6 +65,7 @@ uploader (rows → table) and the file formats. NOT a server: no routes, no migr
 - Procedure call syntax → `drivers/db/procedure.js buildProcedureCall()`.
 - Saved-connection swap → `lib/connections.js`; token login → `lib/signIn.js`; the call/retry → `lib/apiCall.js`.
 - A new service reader → `builtins/connectors/<name>.js` on `common.js`, exporting `read(input, system)` + key in `builtins/index.js` + a kind in `move/readers.js` `READERS` + README "Reading a service into a table" + a live test in `test/builtins/connectors.live.test.js` (skipped without its test account).
+- What a host may do to the rows before they are written → `move/change.js` (`system.changeRows`); BI's is its report designer.
 - How every movement writes, logs a failed batch or counts → `move/write.js` (db-move and move both use it; never a second copy).
 - import_meta columns → `uploader/meta-store-knex.js` (table itself is created by `@xeplr/db` config migrations).
 - A new sender (SMS, chat app) → a `lib/builtins/notify-<x>.js` exporting `notify.senderOf({...})` + a key in `builtins/index.js` (or an app's own `registerSender`); a new design kind to fill → `lib/notify/index.js` `fill()`
