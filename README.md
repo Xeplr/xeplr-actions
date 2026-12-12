@@ -228,6 +228,7 @@ A `database` source goes to `db-move` unchanged, so its SQL, declared column typ
 - `kinds()` → `[{ kind, label, connection }]` (`connection`: `'database'`, `'api'` or `null`);
 - `readerFor(kind)` → `{ kind, label, connection, inputs, read }`, `inputs` being the kind's own settings (no connection, target or limits) — what a form asks for;
 - `sample(kind, input, system, n)` → `{ columns, rows }`: the first `n` rows and their columns in first-seen order, then the read is stopped (its own signal is set and the iterator closed, so a service asks for no further page). `input` = the source settings plus `connection`. A database is sampled with a `LIMIT`ed query instead (`SAMPLE_BY_QUERY`).
+- `parts(kind, input, system)` → the parts a source holds, each readable on its own, or `null` for a kind without parts: an **Excel file's sheets** (`files` with `format: 'excel'`; a folder's first matching file; a remote file is copied to scratch and the copy deleted) and a **Google Sheet's tabs** (`google-sheets`, which also exports `tabs(input, system)`). What a screen offers to pick from, or to make one table of each; read one with `formatConfig.sheet` / `sheet`.
 
 ### db-procedure
 
