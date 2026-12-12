@@ -74,6 +74,15 @@ test('Meta: numbers made numbers, ids kept as text, list measures a column per t
   });
 });
 
+test('form hints: Meta\'s measures and splits as ticks (choices, never options a list could not match); the target table picked or named new', function() {
+  var f = function(def, name) { return def.inputSchema.find(function(x) { return x.name === name; }); };
+  assert.ok(f(meta, 'fields').choices.indexOf('spend') > -1 && !f(meta, 'fields').options);
+  assert.ok(f(meta, 'breakdowns').choices.indexOf('country') > -1 && !f(meta, 'breakdowns').options);
+  var table = f(sheets, 'targetTable');
+  assert.deepStrictEqual([table.optionsFrom, table.dependsOn, table.allowNew], ['tables', 'dbInfoId', 'a new table']);
+  assert.deepStrictEqual(f(sheets, 'mode').options.map(function(o) { return o.value; }), ['append', 'replace', 'new']);
+});
+
 test('Meta: ad accounts with or without act_; anything else refused', function() {
   assert.deepStrictEqual(meta._accountsOf(['act_123', ' 456 ']), ['123', '456']);
   assert.deepStrictEqual(meta._accountsOf('act_1,2'), ['1', '2']);
