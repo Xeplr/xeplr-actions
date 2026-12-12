@@ -65,6 +65,11 @@ before(async function() {
       { id: 'b2', type: 'text', props: { text: '[Unsubscribe]({{unsubscribeLink}})' } }
     ]
   } });
+  // A Table of rows that attaches the rest as CSV (ui-factory emailRowFiles).
+  await require('@xeplr/email/lib/templates').save({ name: 'Orders', mtId1: 'acme', document: {
+    kind: 'xeplr-email', version: 1, id: 'or', name: 'Orders', subject: 'Your orders',
+    blocks: [{ id: 'b1', type: 'rows', props: { source: 'orders', max: 1, rest: 'csv', empty: 'None', columns: [{ key: 'no', label: 'Order' }, { key: 'total', label: 'Total', format: 'decimal' }] } }]
+  } });
 });
 
 after(async function() {
@@ -95,6 +100,28 @@ test('through the install\'s sender: a copy each, tracked, with one-click unsubs
   assert.match(smtp.messages[0], /Content-Type: text\/plain/);
   var row = await require('@xeplr/email/lib/db').model().knex()('email_sends').where({ code: code }).first();
   assert.deepEqual([row.mtId1, row.resumeKey, row.waitFor, row.tracked], ['acme', 'k-1', 'click', true]);
+});
+
+test('a Table of rows past its limit: the whole list attached as a file, the scratch copy gone after', async function(t) {
+  if (skip) return t.skip(skip);
+  var m = await import('@xeplr/ui-factory/model');
+  if (typeof m.emailRowFiles !== 'function') return t.skip('needs @xeplr/ui-factory with emailRowFiles');
+  var before = smtp.messages.length;
+  var r = await run({ templateName: 'Orders', to: ['ann@example.com'], templateVars: { orders: [{ no: 'SO-1', total: 10 }, { no: 'SO-2', total: 2.5 }, { no: 'SO-3', total: 7 }] } });
+  assert.equal(r.status, 'success', r.error && r.error.message);
+  var sent = smtp.messages[before];
+  assert.match(sent, /filename="?orders\.csv"?/);
+  var b64 = /Content-Disposition: attachment[^\n]*\n(?:[^\n]+\n)*\n([A-Za-z0-9+\/=\n]+)/.exec(sent);
+  var csv = b64 ? Buffer.from(b64[1].replace(/\n/g, ''), 'base64').toString('utf8') : body(sent);
+  assert.ok(/Order,Total/.test(csv) && /SO-3/.test(csv), 'every row is in the file: ' + csv.slice(0, 200));
+  assert.ok(body(sent).includes('and 2 more'), 'the copy says how many more');
+  var left = await new Promise(function(resolve) {
+    runWithMt({ mtId1: 'acme' }, function() {
+      var scratch = require('../../lib/dataDir').scratch();
+      resolve(require('fs').readdirSync(scratch).filter(function(n) { return /^email-rows-/.test(n); }));
+    });
+  });
+  assert.deepEqual(left, [], 'the written file is removed once sent');
 });
 
 test('a form offers the designed emails and lists their values as a table', function() {
