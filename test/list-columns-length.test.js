@@ -2,32 +2,35 @@
 // servers — the length is what tells SQL Server's nvarchar(max) from
 // nvarchar(50), which a warehouse copy leaves out by default.
 //
-//   XEPLR_TEST_PG_URL  postgres://user:pw@host:port/db
-//   MYSQL_TEST_URL     mysql://user:pw@host:port/db
-//   MSSQL_TEST_URL     mssql://user:pw@host:port/db
-// A database whose URL is not set is skipped, and says so.
+//   the test databases from PG_*, MYSQL_*, MSSQL_* (test/helpers/databases.js);
+// one whose HOST is not set is skipped, and says so.
 var test = require('node:test');
 var assert = require('node:assert');
 var { getDriver } = require('../lib/drivers/db');
 
-function cfg(url) {
-  var m = new URL(url);
-  return { host: m.hostname, port: Number(m.port), user: decodeURIComponent(m.username), password: decodeURIComponent(m.password), database: m.pathname.slice(1) };
-}
+var dbs = require('./helpers/databases');
+// Each in a database the other suites use: Postgres' own, SQL Server's
+// tempdb, and MySQL's test database (made here if missing).
+var KIND = { postgres: 'pg', mysql: 'mysql', mssql: 'mssql' };
+var DATABASE = { postgres: 'postgres', mysql: 'xeplr_actions_test', mssql: 'tempdb' };
 
 var CASES = [
-  { type: 'postgres', url: process.env.XEPLR_TEST_PG_URL, ddl: 'CREATE TABLE xa_len_t (a int, b varchar(50), c text, d character(4))',
+  { type: 'postgres', ddl: 'CREATE TABLE xa_len_t (a int, b varchar(50), c text, d character(4))',
     want: { a: null, b: 50, c: null, d: 4 } },
-  { type: 'mysql', url: process.env.MYSQL_TEST_URL, ddl: 'CREATE TABLE xa_len_t (a int, b varchar(50), c longtext, d char(4))',
+  { type: 'mysql', ddl: 'CREATE TABLE xa_len_t (a int, b varchar(50), c longtext, d char(4))',
     want: { a: null, b: 50, c: 4294967295, d: 4 } },
-  { type: 'mssql', url: process.env.MSSQL_TEST_URL, ddl: 'CREATE TABLE xa_len_t (a int, b nvarchar(50), c nvarchar(max), d varbinary(max))',
+  { type: 'mssql', ddl: 'CREATE TABLE xa_len_t (a int, b nvarchar(50), c nvarchar(max), d varbinary(max))',
     want: { a: null, b: 50, c: -1, d: -1 } }
 ];
 
 CASES.forEach(function(k) {
-  test(k.type + ': each column\'s maxLength', { skip: k.url ? false : 'set ' + (k.type === 'postgres' ? 'XEPLR_TEST_PG_URL' : k.type.toUpperCase() + '_TEST_URL') }, async function() {
+  test(k.type + ': each column\'s maxLength', { skip: dbs.missing([KIND[k.type]]) || false }, async function() {
     var driver = getDriver(k.type);
-    var pool = await driver.connect(cfg(k.url));
+    if (k.type === 'mysql') {
+      var server = await driver.connect(dbs.config('mysql'));
+      try { await driver.query(server, 'CREATE DATABASE IF NOT EXISTS xeplr_actions_test', []); } finally { await driver.close(server); }
+    }
+    var pool = await driver.connect(dbs.config(KIND[k.type], DATABASE[k.type]));
     var drop = k.type === 'mssql' ? "IF OBJECT_ID('xa_len_t') IS NOT NULL DROP TABLE xa_len_t" : 'DROP TABLE IF EXISTS xa_len_t';
     try {
       await driver.query(pool, drop, []);

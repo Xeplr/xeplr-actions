@@ -6,18 +6,15 @@ var assert = require('node:assert');
 var Module = require('module');
 var { buildProcedureCall } = require('../lib/drivers/db/procedure');
 
-var PG = { host: process.env.PGHOST || 'localhost', port: Number(process.env.PGPORT || 5432), user: process.env.PGUSER || process.env.USER, password: process.env.PGPASSWORD, database: 'postgres' };
+// The test Postgres, from PG_HOST/PG_PORT/PG_USER/PG_PASSWORD (test/helpers/databases.js).
+var dbs = require('./helpers/databases');
+var PG = dbs.config('pg', 'postgres');
 
 test('postgres: a read-only pool refuses writes and stacked statements, and still reads', async function(t) {
   var pg = require('../lib/drivers/db/postgres');
+  if (dbs.missing(['pg'])) { t.skip(dbs.missing(['pg'])); return; }
   var admin = await pg.connect(PG);
-  try {
-    await admin.query('SELECT 1');
-  } catch (err) {
-    await pg.close(admin);
-    t.skip('no Postgres available (' + err.message + ')');
-    return;
-  }
+  await admin.query('SELECT 1');
   var table = 'xeplr_actions_ro_' + process.pid;
   await admin.query('CREATE TABLE ' + table + ' (id int)');
   var ro = await pg.connect(Object.assign({ readOnly: true }, PG));

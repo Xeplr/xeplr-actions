@@ -7,7 +7,6 @@
 var { test, before, after } = require('node:test');
 var assert = require('node:assert/strict');
 var net = require('node:net');
-var os = require('node:os');
 var crypto = require('node:crypto');
 var knexLib = require('knex');
 var { encrypt } = require('@xeplr/utils/isomorphic/crypto');
@@ -45,11 +44,15 @@ var unfold = function(m) { return m.split('\n\n')[0].replace(/\n[ \t]+/g, ' '); 
 var body = function(m) { return m.replace(/=\n/g, '').replace(/=([0-9A-F]{2})/g, function(x, h) { return String.fromCharCode(parseInt(h, 16)); }); };
 
 before(async function() {
-  admin = knexLib({ client: 'pg', connection: { database: 'postgres' } });
-  try { await admin.raw('SELECT 1'); } catch (err) { skip = 'no Postgres available (' + err.message + ')'; return; }
+  // The test Postgres, from PG_HOST/PG_PORT/PG_USER/PG_PASSWORD (test/helpers/databases.js).
+  var dbs = require('../helpers/databases');
+  if (dbs.missing(['pg'])) { skip = dbs.missing(['pg']); return; }
+  var PG = dbs.config('pg');
+  admin = knexLib({ client: 'pg', connection: Object.assign({ database: 'postgres' }, PG) });
+  await admin.raw('SELECT 1');
   await admin.raw('DROP DATABASE IF EXISTS ??', [DB]);
   process.env.ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
-  var login = await encrypt(JSON.stringify({ host: 'localhost', port: 5432, user: os.userInfo().username, password: '' }), process.env.ENCRYPTION_KEY);
+  var login = await encrypt(JSON.stringify({ host: PG.host, port: PG.port, user: PG.user, password: PG.password || '' }), process.env.ENCRYPTION_KEY);
   smtp = await smtpServer();
   registerMTs({ l1: { name: 'companyId', header: 'x-company-id' } });
   email = require('@xeplr/email');

@@ -90,12 +90,14 @@ test('data-operation: the run itself, over the rows it is given', async function
   assert.equal(res.output.count, 2);
 });
 
-var PG = { host: process.env.PGHOST || 'localhost', port: Number(process.env.PGPORT || 5432), user: process.env.PGUSER || process.env.USER, password: process.env.PGPASSWORD, database: 'postgres' };
+// The test Postgres, from PG_HOST/PG_PORT/PG_USER/PG_PASSWORD (test/helpers/databases.js).
+var dbs = require('./helpers/databases');
+var PG = dbs.config('pg', 'postgres');
 
-test('db-fetch and db-list-tables on real Postgres: five rows, no file written', async function(t) {
+test('db-fetch and db-list-tables on real Postgres: five rows, no file written', { skip: dbs.missing(['pg']) || false }, async function(t) {
   var pg = require('../lib/drivers/db/postgres');
   var admin = await pg.connect(PG);
-  try { await admin.query('SELECT 1'); } catch (err) { await pg.close(admin); t.skip('no Postgres available (' + err.message + ')'); return; }
+  await admin.query('SELECT 1');
   var table = 'xeplr_actions_preview_' + process.pid;
   await admin.query('CREATE TABLE ' + table + ' AS SELECT g AS id, \'r\' || g AS name FROM generate_series(1, 8) g');
   try {
