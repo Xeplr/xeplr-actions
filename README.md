@@ -1035,7 +1035,7 @@ node --test test/uploader/reconcile.test.js
 
 **The service readers** (`test/builtins/connectors.live.test.js`) run against the real Shopify, Google and Meta, into Postgres, only when given a **test** account: `SHOPIFY_TEST_SHOP` + (`SHOPIFY_TEST_CLIENT_ID` and `SHOPIFY_TEST_CLIENT_SECRET`, or `SHOPIFY_TEST_TOKEN`); `GOOGLE_TEST_SA_KEY_FILE` + `GOOGLE_TEST_SHEET` (+ `GOOGLE_TEST_TAB`); `META_TEST_TOKEN` + `META_TEST_AD_ACCOUNT` + `META_TEST_API_VERSION`. Unset: skipped, naming them. Their own logic (report text, ranges, headers, dates, Meta's lists, the row limit, the signed Google request) is `test/builtins/connectors.test.js`, which always runs.
 
-Other tests read their own settings: `test/list-columns-length.test.js` (`XEPLR_TEST_PG_URL`, `MYSQL_TEST_URL`, `MSSQL_TEST_URL`), `test/readonly-connections.test.js` (`PGHOST` …), and `test/dates-across-zones.test.js` skips a database it cannot reach. `test/db-move.live.js` runs against a developer's own `.env` path and is not part of `npm test`.
+Every database test reads these same settings (`test/helpers/databases.js`): none set = skipped, saying which; set and refused = failed. CI runs a real Postgres (`.github/workflows/ci.yml`), so the Postgres suites run on every pull request; MySQL and SQL Server run in the local commit gate. `test/dates-across-zones.test.js` still skips a database it cannot reach. `test/db-move.live.js` runs against a developer's own `.env` path and is not part of `npm test`.
 
 ## License
 
