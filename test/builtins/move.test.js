@@ -296,6 +296,52 @@ test('sample: the first rows and their columns, then the read stops', async func
   await assert.rejects(sources.sample('database', {}, {}, 5), { code: 'SAMPLE_BY_QUERY' });
 });
 
+// A real .xlsx with two sheets, inline strings — the way a workbook with tabs is stored.
+function writeTwoSheets(file) {
+  var fflate = require('fflate');
+  var sheet = function(rows) {
+    return '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+      rows.map(function(r, i) { return '<row r="' + (i + 1) + '">' + r.map(function(v, j) {
+        return '<c r="' + String.fromCharCode(65 + j) + (i + 1) + '" t="inlineStr"><is><t>' + v + '</t></is></c>'; }).join('') + '</row>'; }).join('') +
+      '</sheetData></worksheet>';
+  };
+  var ws = 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml';
+  var files = {
+    '[Content_Types].xml': '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="' + ws + '"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="' + ws + '"/></Types>',
+    '_rels/.rels': '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+    'xl/workbook.xml': '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
+      'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Orders" sheetId="1" r:id="rId1"/><sheet name="Customers" sheetId="2" r:id="rId2"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+    'xl/worksheets/sheet1.xml': sheet([['order_id', 'city'], ['1', 'Pune']]),
+    'xl/worksheets/sheet2.xml': sheet([['name', 'tier'], ['Asha', 'gold'], ['Ravi', 'silver']])
+  };
+  var zipped = {};
+  Object.keys(files).forEach(function(k) { zipped[k] = fflate.strToU8(files[k]); });
+  return fsp.writeFile(file, Buffer.from(fflate.zipSync(zipped)));
+}
+
+test('parts: an Excel file\'s sheets (one file, or a folder\'s first); no parts for a CSV', async function() {
+  var csv = await writeFile('a.csv', CSV);
+  var dir = path.dirname(csv);
+  var book = path.join(dir, 'book_1.xlsx');
+  await writeTwoSheets(book);
+  assert.deepStrictEqual(await sources.parts('files', { sourceType: 'local', sourcePath: book, format: 'excel' }), ['Orders', 'Customers']);
+  assert.deepStrictEqual(await sources.parts('files', { sourceType: 'local', folder: dir, pattern: 'book_*.xlsx', format: 'excel' }), ['Orders', 'Customers']);
+  assert.deepStrictEqual(await sources.parts('files', { sourceType: 'local', folder: dir, pattern: 'none_*.xlsx', format: 'excel' }), []);
+  assert.strictEqual(await sources.parts('files', { sourceType: 'local', sourcePath: csv, format: 'csv' }), null);
+  assert.strictEqual(await sources.parts('shopify', {}), null);
+  // …and each sheet reads on its own, as a tab of a move would.
+  var got = await sources.sample('files', { sourceType: 'local', sourcePath: book, format: 'excel', formatConfig: { sheet: 'Customers' } }, {}, 10);
+  assert.deepStrictEqual(got.columns, ['name', 'tier']);
+  assert.strictEqual(got.rows.length, 2);
+});
+
 test('kinds: every source kind, and what each asks for', function() {
   assert.deepStrictEqual(sources.kinds().map(function(k) { return k.kind; }), ['database', 'files', 'google-sheets', 'shopify', 'meta-ads']);
   var sheets = sources.readerFor('google-sheets').inputs.map(function(f) { return f.name; });

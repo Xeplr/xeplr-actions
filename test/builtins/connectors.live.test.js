@@ -136,6 +136,12 @@ nodeTest('Google Sheets: a tab into a table, dates as dates', { skip: GOOGLE_SKI
       spreadsheet: e.GOOGLE_TEST_SHEET, sheet: 'no such tab ' + Date.now(), targetTable: table
     });
     assert.strictEqual(missing.result.error.code, 'TAB_NOT_FOUND');
+    // Its tabs, as a form offers them (sources.parts).
+    var tabs = await require('../../lib/move/readers').parts('google-sheets', {
+      connection: { baseUrl: 'https://sheets.googleapis.com/v4',
+        auth: { type: 'serviceAccount', key: fs.readFileSync(e.GOOGLE_TEST_SA_KEY_FILE, 'utf8'), scope: 'https://www.googleapis.com/auth/spreadsheets.readonly' } },
+      spreadsheet: e.GOOGLE_TEST_SHEET });
+    assert.ok(Array.isArray(tabs) && tabs.length > 0 && (!e.GOOGLE_TEST_TAB || tabs.indexOf(e.GOOGLE_TEST_TAB) > -1), JSON.stringify(tabs));
   } finally { await drop(table); }
 });
 
