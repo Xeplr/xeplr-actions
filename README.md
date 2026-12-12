@@ -208,6 +208,7 @@ For `mode: 'table'` the source's declared column types (`getTableSchema`) are pa
 | `sourceConnectionInfoId` | The saved connection the source reads through: a database login, or an API connection for the services. The host swaps it for `sourceConnection` (and `sourceDbType`), as for every action. Files need none. |
 | `source` | The kind's own settings — what `sources.readerFor(kind).inputs` lists. `database`: `mode`, `table`, `sql`, `params`, `where` (as `db-move`). `files`: `sourceType` (`local` or `sftp`, whose login is `sourceConnectionInfoId`), `folder` + `pattern` (`sales_*.csv`; `*` and `?`, no case; empty = every file) or one `sourcePath`, `format`, `formatConfig` (as `file-upload`), `fileColumn` (default `source_file`). The services: their action's own report inputs (`spreadsheet`, `sheet`, `headerRow`; `dataset`, `measures`, `groupBy`, `timeGrain` or `shopifyql`; `adAccountIds`, `level`, `fields`, …). |
 | `columns` | `[{ from, to }]`. Only listed columns are written, renamed; omitted = every column as it is. |
+| `otherColumns` | `drop` (default) or `keep`: columns the mapping does not name are kept under their own names, and a column the target table lacks is **added** (upload `addColumns`) — for columns made from values, like a pivot's months across, where next month's column is not in today's mapping. A database source with `keep` reads every column and maps in JS. |
 | `targetDbType`, `targetConnection`, `targetTable` | The target, any driver (Postgres, MySQL, SQL Server, a DuckDB file). |
 | `writeMode`, `primaryKeys`, `staged`, `replaceFrom` | As `db-move`. |
 | `window` | One window. The services read the days in `{ from, to }` (`to` not included); a database filters by `{ column, from, to }`. A job decides which window each run takes. |
@@ -755,7 +756,8 @@ await actions.uploader.upload({
   metaStore, mtId1, mtId2, mtId3, mtId4, details,
   errorTable, batchDir, keepBatchFiles, onProgress,
   signal,                 // optional AbortSignal: stop on request
-  staged                  // optional: see Staged loads
+  staged,                 // optional: see Staged loads
+  addColumns              // optional: a column the table lacks is ADDED (typed from the values) instead of refused
 })
 // → { movementId, tables: { main, errors }, columns, totalRows, totalBatches, completed, dropped, errorRows, aborted, merged, durationMs }
 ```
