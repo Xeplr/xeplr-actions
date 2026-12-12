@@ -205,6 +205,61 @@ test('files + a change: each file changed on its own, so each still replaces onl
     [['Goa', 1, 1, a], ['Pune', 2, 15, a]]);
 });
 
+test('otherColumns keep: a month that first appears next run lands as a new column; named ones still renamed', async function() {
+  var file = await writeFile('sales.csv', ['city,month,amount', 'Pune,Jan,10', 'Goa,Jan,1'].join('\n'));
+  var out = tempTable('mv_keep');
+  // A pivot as the report designer makes one: a column per month, from the values.
+  async function acrossMonths(rows) {
+    var by = {};
+    for await (var r of rows) { by[r.city] = by[r.city] || { city: r.city }; by[r.city][r.month] = (by[r.city][r.month] || 0) + Number(r.amount); }
+    return Object.keys(by).sort().map(function(k) { return by[k]; });
+  }
+  var input = { sourceKind: 'files', source: { sourceType: 'local', sourcePath: file, format: 'csv' }, targetTable: out, writeMode: 'replace',
+    columns: [{ from: 'city', to: 'town' }, { from: 'Jan' }], otherColumns: 'keep' };
+  var r = await run(input, { changeRows: acrossMonths });
+  assert.strictEqual(r.result.status, 'success', r.result.error && r.result.error.message);
+  await fsp.writeFile(file, ['city,month,amount', 'Pune,Jan,10', 'Pune,Feb,7', 'Goa,Feb,2'].join('\n'));
+  r = await run(input, { changeRows: acrossMonths });
+  assert.strictEqual(r.result.status, 'success', r.result.error && r.result.error.message);
+  var rows = await rowsOf(out, 'town');
+  assert.deepStrictEqual(rows.map(function(x) { return [x.town, x.Jan == null ? null : Number(x.Jan), x.Feb == null ? null : Number(x.Feb)]; }),
+    [['Goa', null, 2], ['Pune', 10, 7]], 'Feb, never in the mapping, is a column now');
+  assert.ok(!('city' in rows[0]), 'a column the mapping renames is not kept twice');
+
+  // A DuckDB file target (staged loads of its own): the new column lands there too.
+  var duckFile = path.join(path.dirname(file), 'keep.duckdb');
+  await fsp.writeFile(file, ['city,month,amount', 'Pune,Jan,10'].join('\n'));
+  var duckIn = Object.assign({}, input, { targetDbType: 'duckdb', targetConnection: { file: duckFile, access: 'rw' }, targetTable: 'by_city' });
+  r = await run(duckIn, { changeRows: acrossMonths });
+  assert.strictEqual(r.result.status, 'success', r.result.error && r.result.error.message);
+  await fsp.writeFile(file, ['city,month,amount', 'Pune,Jan,10', 'Pune,Feb,7'].join('\n'));
+  r = await run(duckIn, { changeRows: acrossMonths });
+  assert.strictEqual(r.result.status, 'success', r.result.error && r.result.error.message);
+  var ro = await duck.connect({ file: duckFile, access: 'ro' });
+  try {
+    var got = await duck.query(ro, 'SELECT town, "Jan", "Feb" FROM by_city', []);
+    assert.deepStrictEqual(got.rows.map(function(x) { return [x.town, Number(x.Jan), Number(x.Feb)]; }), [['Pune', 10, 7]]);
+  } finally { await duck.close(ro); }
+  await fsp.writeFile(file, ['city,month,amount', 'Pune,Jan,10', 'Pune,Feb,7', 'Goa,Feb,2'].join('\n'));
+
+  // Without keep, an unnamed column is left out, as before.
+  var dropped = tempTable('mv_drop');
+  r = await run(Object.assign({}, input, { targetTable: dropped, otherColumns: undefined }), { changeRows: acrossMonths });
+  assert.ok(!('Feb' in (await rowsOf(dropped))[0]));
+});
+
+test('database + otherColumns keep (no change): every source column, the named ones renamed', async function() {
+  var src = tempTable('mv_src');
+  await pool.query('CREATE TABLE ' + driver.quoteIdent(src) + ' (id int primary key, city text, amount numeric(10,2))');
+  await pool.query('INSERT INTO ' + driver.quoteIdent(src) + " VALUES (1,'Pune',10.50)");
+  var out = tempTable('mv_dbkeep');
+  var r = await run({ sourceKind: 'database', sourceDbType: 'postgres', sourceConnection: CONN, source: { mode: 'table', table: src },
+    columns: [{ from: 'city', to: 'town' }], otherColumns: 'keep', targetTable: out });
+  assert.strictEqual(r.result.status, 'success', r.result.error && r.result.error.message);
+  var row = (await rowsOf(out))[0];
+  assert.ok(row.town === 'Pune' && Number(row.id) === 1 && Number(row.amount) === 10.5 && !('city' in row), JSON.stringify(row));
+});
+
 test('a change that gives back no rows is refused, and nothing is written', async function() {
   var file = await writeFile('items.csv', CSV);
   var out = tempTable('mv_badchg');
