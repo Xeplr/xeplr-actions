@@ -29,6 +29,9 @@ var SRC = 'repl_src_' + Math.random().toString(36).slice(2, 7);
 var pgPool = null;
 
 test.before(async function() {
+  // Its own databases, whichever file ran first.
+  await db.ensureDatabase('mysql', 'xeplr_actions_test');
+  await db.ensureDatabase('mssql', 'xeplr_actions_test');
   pgPool = await pgDriver.connect(PG);
   // A plain business table (NO framework columns) — the realistic replication source.
   await pgDriver.query(pgPool, 'DROP TABLE IF EXISTS ' + pgDriver.quoteIdent(SRC));

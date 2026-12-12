@@ -75,6 +75,8 @@ SERVERS.forEach(function(s) {
   var test = db.testWith(s.kind);
   test(s.type + ': every table with its columns, keys and comments', async function() {
     var driver = getDriver(s.type);
+    // Its own database, whichever file ran first.
+    await db.ensureDatabase(s.kind, s.database);
     var conn = db.config(s.kind, s.database);
     var pool = await driver.connect(conn);
     try {
