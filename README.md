@@ -27,7 +27,7 @@ Everything else is an **optional peer**, required only when an action actually u
 | `nodemailer` (^10.0.13 — up to 10.0.5 has high-severity advisories) | `email-send` with its own connection |
 | `@xeplr/email` | `email-send` with `templateName` |
 | `@xeplr/push` | `push-send` (the host sets it up at boot: `push.init({ knex })`) |
-| `@xeplr/ui-factory` (1.28+; 1.29+ for `notify`), `@xeplr/utils` (2.3+) | `slack-send`, `notify` (the message models, and posting to Slack) |
+| `@xeplr/ui-factory` (1.28+; 1.29+ for `notify`), `@xeplr/utils` (2.3+) | `slack-send`, `notify` (the message models, posting to Slack, and the `email` sender's mail service) |
 | `knex` | the knex meta store |
 | `mongodb`, `ssh2-sftp-client`, `exceljs` | declared; their drivers and sources are on the roadmap |
 
@@ -154,6 +154,8 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `slackSend` | `slack-send` | A Slack message designed in the Slack designer (`@xeplr/ui-factory`), filled with `data`, posted through a saved Slack connection (`slackConnectionInfoId`): a **bot** into `channel`, or a **webhook** into its own channel. `when` — rules that must all hold, or nothing is posted (skipped). `lines` — several messages at once, each `{ message, slackConnectionInfoId, channel, when, label }` with the same `data`. Returns `{ sent, skipped, failed, lines }`. See [Slack](#slack-slack-send). |
 | `notify` | `notify` | A designed message — a **text** design or a Slack design from `@xeplr/ui-factory` — filled with `data` and posted by the **sender** each line names. `lines: [{ label, design, sender, when, …the sender's own fields }]`; senders are plugins (`registerSender`). Returns `{ sent, skipped, failed, lines }`. See [Notify](#notify-a-design-by-any-sender). |
 | `notifySlack` | `notify-slack` | The `slack` sender for `notify` (event `notify`, not a step): a bot into `channel` or a webhook, through a saved connection (`connectionInfoId`). |
+| `notifyEmail` | `notify-email` | The `email` sender for `notify`: a text design as an email through the install's own mail service (`@xeplr/utils`), `to` and `subject` with `{{values}}`. |
+| `notifyApi` | `notify-api` | The `api` sender for `notify`: hands the call on to another system's API through a saved API connection — the call as received, the design's words, or both. No design needed for the first. |
 | `pushSend` | `push-send` | A push notification on people's phones and computers, even with the app closed, by `emails` and/or `userIds`: `title` (required), `body`, `url` (a page of the app a tap opens), `tag`. Returns `{ devices, sent, removed, failed }`. Through [`@xeplr/push`](https://www.npmjs.com/package/@xeplr/push), which the host sets up. |
 | `emailRead` | `email-read` | List messages, newest first, with `unread_only`, `limit` (1–1000, default 50), `since`, `from_equals`, `from_contains`, `subject_contains`, `body: 'full' \| 'text' \| 'none'`, optional NDJSON spooling. |
 | `emailMove` | `email-move` | Move a message (`messageId`, `folder`) to `toFolder`. |
@@ -427,16 +429,25 @@ name, so a new way to send (a text message, a chat app) is one
 var { register, registerSender, builtins } = require('@xeplr/actions');
 register(builtins.notify);
 register(builtins.notifySlack);          // the `slack` sender
+register(builtins.notifyEmail);          // the `email` sender
+register(builtins.notifyApi);            // the `api` sender
 
 { name: 'notify', input: {
   data: '{trigger.body}',
   lines: [
     { label: 'Shipping', design: textDesign, sender: 'slack',
       connectionInfoId: 'shipping-bot', channel: 'C0123',          // the slack sender's own fields
-      when: [{ field: 'current_status', op: 'eq', value: 'DELIVERED' }] }
+      when: [{ field: 'current_status', op: 'eq', value: 'DELIVERED' }] },
+    { label: 'Customer', design: textDesign, sender: 'email',
+      to: '{{customer.email}}, ops@acme.com', subject: 'Order {{order_id}} is {{status}}' },
+    { label: 'Orders system', sender: 'api',                          // no design: the call as received
+      connectionInfoId: 'orders-api', method: 'POST', path: '/orders/{{order_id}}/events' }
   ]
 } }
 ```
+
+**Several lines = one call, several actions**: each line runs on its own
+(its own "only when", its own sender), in order.
 
 - **A line**: `design` (handed over whole, never looked up), `sender`, `when`
   (only-when rules, as `slack-send`'s) and the sender's own fields. A
@@ -450,6 +461,29 @@ register(builtins.notifySlack);          // the `slack` sender
   escaped (a value `<!channel>` pings nobody), a Slack design as `slack-send`
   does; a bot into `channel`, a webhook into its own. One copy of the posting
   code (`lib/notify/slackPost.js`) for both.
+- **The `email` sender** sends a text design through the install's own mail
+  service (`@xeplr/utils` `sendEmail`, the `SMTP_*` settings the app already
+  has for sign-in mails) — no mailbox per line. `to`: addresses separated by
+  commas or semicolons, each may be a `{{value}}` (`{{customer.email}}`);
+  checked and each sent once, at most 50. `subject`: words with `{{values}}`,
+  kept on one line. The body goes as plain text and as HTML (escaped; a blank
+  line starts a paragraph), so a value never becomes markup. Refusals:
+  `EMAIL_BAD_ADDRESS` (naming it), `EMAIL_NO_RECIPIENT` / `EMAIL_NO_SUBJECT`
+  (said when a `{{value}}` was blank in this call), `EMAIL_TOO_MANY`.
+- **The `api` sender** calls another system through a saved API connection
+  (`connectionInfoId`, `optionsFrom: 'apis'`) by `lib/apiCall.js` — its
+  sign-in, a 401 renewing the token once, retries on 429/5xx, the stop switch;
+  30 s per call. `method` POST (default), PUT or PATCH; `path` after the
+  connection's address, `{{values}}` in it encoded (`/orders/{{order_id}}`);
+  a whole address is refused. `send`: `received` (default — the call's data
+  exactly as it came; **no design needed**), `message` (`{ text }`, the
+  design's words) or `both` (`{ text, data }`). An answer that is not 2xx
+  fails the line naming the status and the start of the answer (`HTTP_422`).
+  The line's output says `channel` (`POST /v1/orders/A%2F42/events`) and
+  `status`.
+- **A design is optional** only for a sender registered with
+  `designOptional: true` (today `api`); the step then hands it
+  `message: null`.
 - **Failing**: a line that fails does not stop the others; the step fails
   naming each (`NOTIFY_PARTLY_SENT` / `NOTIFY_NOT_SENT`) and keeps `{ sent,
   skipped, failed, lines }`. Refusals per line: `SENDER_NOT_FOUND`,
@@ -463,6 +497,7 @@ registerSender({
   name: 'sms',                           // a line's `sender`
   label: 'Text message',                 // what a person picks
   kinds: ['xeplr-text'],                 // the designs it posts; others are refused before it is called
+  designOptional: false,                 // true: a line may have no design (message is then null)
   inputSchema: [{ name: 'to', type: 'string', description: 'The phone number' }],   // a line's own fields
   send: async function({ message, line, signal }) {
     await gateway.send(line.to, message.text, { signal });   // escape for where it posts
@@ -470,7 +505,7 @@ registerSender({
   }
 });
 
-senders();   // → [{ name, label, kinds, inputSchema }] — a line's "Send with" dropdown
+senders();   // → [{ name, label, kinds, designOptional, inputSchema }] — a line's "Send with" dropdown
 ```
 
 A sender is kept in the one registry as the action `notify-<name>` with
