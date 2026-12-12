@@ -22,11 +22,12 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # A real Postgres, so the database suites run here too (they read PG_*,
-    # test/helpers/databases.js) and coverage counts database code. Without it
-    # every database test was skipped in CI and codecov marked those lines
-    # uncovered. MySQL and SQL Server suites still skip here (no MYSQL_HOST /
-    # MSSQL_HOST); they run in the local commit gate.
+    # Real servers for every test that needs one — created fresh for each run,
+    # thrown away after, with made-up test passwords (nothing here reaches a
+    # real system). Each suite reads its settings below (test/helpers/
+    # databases.js, test/builtins/file-sftp.test.js); one left unset is
+    # skipped and says so. Only the live Shopify / Google / Meta tests still
+    # skip: they need real test accounts.
     services:
       postgres:
         image: postgres:16
@@ -35,11 +36,49 @@ jobs:
         ports: ['5432:5432']
         options: >-
           --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: Test_pw_1
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pTest_pw_1" --health-interval 5s --health-timeout 5s --health-retries 20
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_SA_PASSWORD: Test_pw_1
+        ports: ['1433:1433']
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Test_pw_1 -Q 'SELECT 1' || exit 1"
+          --health-interval 10s --health-timeout 10s --health-retries 20
+      sftp:
+        image: atmoz/sftp
+        env:
+          SFTP_USERS: 'tester:Test_pw_1:1001:100:upload'
+        ports: ['2222:22']
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       PG_HOST: localhost
       PG_PORT: '5432'
       PG_USER: postgres
       PG_PASSWORD: postgres
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: '3306'
+      MYSQL_USER: root
+      MYSQL_PASSWORD: Test_pw_1
+      MSSQL_HOST: 127.0.0.1
+      MSSQL_PORT: '1433'
+      MSSQL_USER: sa
+      MSSQL_PASSWORD: Test_pw_1
+      SFTP_TEST_HOST: 127.0.0.1
+      SFTP_TEST_PORT: '2222'
+      SFTP_TEST_USER: tester
+      SFTP_TEST_PASSWORD: Test_pw_1
     steps:
       - uses: actions/checkout@v4
 
@@ -50,6 +89,16 @@ jobs:
       # Always install. The first version only installed when a lockfile was
       # present, so xeplr-base-apis and xeplr-email — which have none — ran
       # their tests with no dependencies at all and failed on missing modules.
+      # The SFTP server makes a new key each run: read it from the server
+      # itself, as a person confirms it with a server's owner. The Redis test
+      # asks redis-cli.
+      - name: SFTP host key, redis-cli
+        run: |
+          for i in $(seq 1 30); do key=$(ssh-keyscan -p 2222 -t ed25519 127.0.0.1 2>/dev/null | ssh-keygen -lf - 2>/dev/null | awk '{print $2}'); [ -n "$key" ] && break; sleep 2; done
+          [ -n "$key" ] || { echo "::error::the SFTP server did not answer"; exit 1; }
+          echo "SFTP_TEST_HOST_KEY=$key" >> "$GITHUB_ENV"
+          sudo apt-get install -y -qq redis-tools >/dev/null
+
       - name: Install
         run: |
           if [ -f package-lock.json ]; then
