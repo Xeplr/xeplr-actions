@@ -154,6 +154,68 @@ test('database: handed to db-move — the same rows, mapping and log as db-move 
   assert.ok(dbMove.inputSchema.some(function(f) { return f.name === 'where'; }));
 });
 
+// THE HOST'S CHANGE (system.changeRows, lib/move/change.js): read → change →
+// mapping → write. Here a group-and-total the way BI's report designer
+// would hand one in: it needs every row, and makes a column the source has not.
+async function totalByCity(rows) {
+  var by = {};
+  for await (var r of rows) {
+    var k = r.city;
+    by[k] = by[k] || { city: k, orders: 0, total: 0 };
+    by[k].orders += 1;
+    by[k].total += Number(r.amount);
+  }
+  return Object.keys(by).sort().map(function(k) { return by[k]; });
+}
+
+test('database + a change: every source column read, grouped, then the mapping names the changed columns', async function() {
+  var src = tempTable('mv_src');
+  await pool.query('CREATE TABLE ' + driver.quoteIdent(src) + ' (id int primary key, city text, amount numeric(10,2))');
+  await pool.query('INSERT INTO ' + driver.quoteIdent(src) + " VALUES (1,'Pune',10.50),(2,'Delhi',20.00),(3,'Pune',5.25),(4,'Goa',1.00)");
+  var out = tempTable('mv_dbchg');
+  var seen = null;
+  var r = await run({
+    sourceKind: 'database', sourceDbType: 'postgres', sourceConnection: CONN,
+    source: { mode: 'table', table: src },
+    // `amount` is not in the mapping, yet the change needs it: it is read anyway.
+    columns: [{ from: 'city', to: 'town' }, { from: 'total', to: 'sales' }],
+    window: { column: 'id', from: 2 },
+    targetTable: out, movementId: 'mv_test_dbchg'
+  }, { changeRows: function(rows) { seen = true; return totalByCity(rows); } });
+  assert.strictEqual(r.result.status, 'success', r.result.error && r.result.error.message);
+  assert.ok(seen);
+  var rows = await rowsOf(out, 'town');
+  assert.deepStrictEqual(rows.map(function(x) { return [x.town, Number(x.sales)]; }), [['Delhi', 20], ['Goa', 1], ['Pune', 5.25]],
+    'the window still applies at the source (id ≥ 2), then the rows are grouped');
+  assert.ok(!('orders' in rows[0]), 'a changed column the mapping leaves out is not written');
+  assert.ok(r.lines.some(function(l) { return /^SQL: SELECT \*/.test(l) || /^SQL: SELECT .*"amount"/.test(l); }), r.lines.join('\n'));
+  assert.ok(r.lines.includes('Changing the rows before they are written'));
+});
+
+test('files + a change: each file changed on its own, so each still replaces only its own rows', async function() {
+  var a = await writeFile('a.csv', ['city,amount', 'Pune,10', 'Pune,5', 'Goa,1'].join('\n'));
+  var out = tempTable('mv_fchg');
+  var r = await run({
+    sourceKind: 'files', source: { sourceType: 'local', sourcePath: a, format: 'csv' },
+    targetTable: out, movementId: 'mv_test_fchg'
+  }, { changeRows: totalByCity });
+  assert.strictEqual(r.result.status, 'success', r.result.error && r.result.error.message);
+  var rows = await rowsOf(out, 'city');
+  assert.deepStrictEqual(rows.map(function(x) { return [x.city, Number(x.orders), Number(x.total), x.source_file]; }),
+    [['Goa', 1, 1, a], ['Pune', 2, 15, a]]);
+});
+
+test('a change that gives back no rows is refused, and nothing is written', async function() {
+  var file = await writeFile('items.csv', CSV);
+  var out = tempTable('mv_badchg');
+  var r = await run({ sourceKind: 'files', source: { sourceType: 'local', sourcePath: file, format: 'csv' }, targetTable: out },
+    { changeRows: function() { return 42; } });
+  assert.strictEqual(r.result.status, 'failed');
+  assert.match(r.result.error.message, /gave back no rows/);
+  var there = (await pool.query('SELECT to_regclass($1) AS t', [out])).rows[0].t;
+  assert.ok(!there || (await rowsOf(out)).length === 0, 'no rows reached the target');
+});
+
 test('refused before anything is read: an unknown kind, a service with no connection, upsert with no key', async function() {
   var table = tempTable('mv_refused');
   var unknown = await run({ sourceKind: 'mongo', targetTable: table });
