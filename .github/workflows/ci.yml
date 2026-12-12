@@ -22,6 +22,24 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # A real Postgres, so the database suites run here too (they read PG_*,
+    # test/helpers/databases.js) and coverage counts database code. Without it
+    # every database test was skipped in CI and codecov marked those lines
+    # uncovered. MySQL and SQL Server suites still skip here (no MYSQL_HOST /
+    # MSSQL_HOST); they run in the local commit gate.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PG_HOST: localhost
+      PG_PORT: '5432'
+      PG_USER: postgres
+      PG_PASSWORD: postgres
     steps:
       - uses: actions/checkout@v4
 
