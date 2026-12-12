@@ -95,11 +95,15 @@ test('a dump program that is not installed is named', async function() {
 });
 
 test('a real Postgres: pg_dump writes a dump pg_restore can read', async function(t) {
-  var PG = { host: process.env.PGHOST || 'localhost', port: Number(process.env.PGPORT || 5432), user: process.env.PGUSER || process.env.USER, password: process.env.PGPASSWORD };
+  // The test Postgres, from PG_HOST/PG_PORT/PG_USER/PG_PASSWORD (test/helpers/databases.js).
+  var dbs = require('../helpers/databases');
+  if (dbs.missing(['pg'])) { t.skip(dbs.missing(['pg'])); return; }
+  var PG = dbs.config('pg');
   try { execFileSync('pg_restore', ['--version']); } catch (_) { t.skip('no pg_restore here'); return; }
   var pg = require('../../lib/drivers/db/postgres');
   var admin;
-  try { admin = await pg.connect(Object.assign({ database: 'postgres' }, PG)); await admin.query('SELECT 1'); } catch (err) { t.skip('no Postgres available (' + err.message + ')'); return; }
+  admin = await pg.connect(Object.assign({ database: 'postgres' }, PG));
+  await admin.query('SELECT 1');
   var table = 'dump_check_' + process.pid;
   try {
     await admin.query('CREATE TABLE ' + table + ' (id int)');
