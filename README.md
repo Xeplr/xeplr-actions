@@ -165,6 +165,7 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `fileList` | `file-list` | The files in a folder, optionally matching `pattern` (`*.csv`, `Bank-2026-??.pdf`), sorted by name or date. `{ files[{ name, path, size, modifiedAt }], count }`. "Is it there?" is the exact name and `count`. See [Where files are](#where-files-are-one-data-root-a-folder-per-tenant). |
 | `s3Upload` | `s3-upload` | One file to an S3 bucket (or an S3-compatible `endpoint`), in parts, with a SHA-256 checksum. Only writes. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
 | `driveUpload` | `drive-upload` | One file to a folder of a Google Workspace shared drive, signed in with a service account key; resumable, in 8 MB pieces, a failed piece resumed where Google got to. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
+| `videoCompress` | `video-compress` | A video in the tenant's folder made smaller before it is stored (S3, Drive): H.264 MP4 (or VP9 WebM) at a set quality with a bitrate ceiling, never bigger than the source. Needs ffmpeg. See [video-compress](#video-compress-a-recording-made-smaller-before-it-is-stored). |
 | `folderArchive` | `folder-archive` | A folder of the tenant's own data folder to one `.tar.gz` (`tar`, no shell); its `backups/` and `tmp/` always left out. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
 | `fileRead` | `file-read` | A CSV, text, Excel, JSON or NDJSON file as rows (format from the extension). `{ rows, count, columns, truncated }`, at most `maxRows` (50,000). |
 | `fileMove` | `file-move` | Move or copy a file into a folder (made if missing) or to a new name; `ifExists` as every saving step. `{ path, name, moved, skipped }`. |
@@ -348,6 +349,36 @@ await runAction({ name: 's3-upload', input: {
 - No peers: Node's `fetch` and `crypto`.
 
 `test/backup/` checks all four (`drive-upload` against a Google stand-in: the signed sign-in, pieces, a failed piece resumed, every refusal): `folder-archive` with a real `tar` (patterns left out, `backups/` and `tmp/` never in it, outside paths and links refused); the dump programs with a stand-in on `PATH` (arguments, password only in the environment, a failure leaving no file), a real `pg_dump` restored with `pg_restore --list` when Postgres is here, and the upload against an S3 stand-in (one PUT, then parts, a SHA-256 checksum, never a read).
+
+## video-compress: a recording made smaller before it is stored
+
+A browser's `MediaRecorder` writes 2–3 Mbit/s whatever the camera sees — about 1 GB an hour. Run `video-compress` before `s3-upload` / `drive-upload` and store the smaller copy:
+
+```js
+var small = await runAction(builtins.videoCompress, { filePath: rec, deleteSource: true });
+await runAction(builtins.s3Upload, { connection, filePath: small.output.filePath, contentType: small.output.contentType });
+```
+
+| input | |
+|---|---|
+| `filePath` | The video, in the tenant's folder (anything ffmpeg reads: WebM, MP4, MOV…). |
+| `quality` | `small` (480 lines, ≤ 350 kbit/s), **`balanced`** (720 lines, ≤ 700 kbit/s — a face and words clear), `clear` (720 lines, 30 fps, ≤ 1500 kbit/s). |
+| `format` | **`mp4`** (H.264 + AAC, the index at the front: plays in every browser and phone, fast to make) or `webm` (VP9 + Opus: smaller still, several times slower). |
+| `output` | Where the copy goes, in the tenant's folder. Default: beside the source with the format's extension (`.small.mp4` when that is the source's own name). |
+| `deleteSource` | `true`: the original is deleted once the smaller copy is complete. |
+| fine tuning | `maxHeight`, `crf`, `fps`, `maxKbps`, `audioKbps`, `denoise` (default on), `preset` (mp4; default `veryfast`), `threads` (default 2), `timeoutMs` (default 2 hours). |
+
+→ `{ filePath, contentType, compressed, bytesBefore, bytesAfter, ratio, seconds, sourceDeleted }`
+
+- **What it costs is bounded.** Constant quality (CRF) spends what a picture needs; `maxKbps` is a ceiling over it, so a grainy camera in a dim room cannot make a big file. Measured on one minute of 720p at 2.5 Mbit/s: a still picture with webcam grain → `balanced` ≈ 110 kbit/s (≈ 50 MB an hour, 42× smaller); a picture moving all over → at the ceiling, ≈ 780 kbit/s with sound (≈ 350 MB an hour, 3–4× smaller). A person talking lies between. Picture and sound only: no subtitles, no other streams; the sound mono.
+- **A video, or nothing.** The source must have a picture: bytes ffmpeg cannot read as a video fail (`NOT_A_VIDEO`; other ffmpeg failures `FFMPEG_FAILED`, in words with file names, never server paths) and the source is left as it was — never replaced by a "copy" of nothing.
+- **Never bigger.** When the copy is not smaller (an already small recording), it is thrown away and the original kept: `compressed: false`, `filePath` the original's, nothing deleted.
+- **A whole copy or none.** It is written as `<output>.part.<ext>` and renamed when ffmpeg has finished; a failure or a stop leaves no file behind. `system.signal` kills ffmpeg, and so does `timeoutMs` running out (default 2 hours; the runner's own timeout only stops waiting); `system.onProgress({ seconds })` as it goes.
+- **Time and CPU.** About 5–8× faster than real time on 2 threads (`balanced`, mp4): a 30-minute interview in 4–6 minutes. `threads` keeps one video from taking the whole server; run several one after another, not side by side.
+- **Safe with any upload.** ffmpeg is started without a shell, its arguments a list, and reads local files only (`-protocol_whitelist file`), so a crafted file cannot make it fetch anything.
+- **ffmpeg:** `system.ffmpegPath`, else the optional peer **`ffmpeg-static`** (an npm package that downloads a ready-made binary at install, ~80 MB; GPL — fine on your own server, mind it if you ship one), else `ffmpeg` on the `PATH`. None → `MISSING_DEPENDENCY`, said in words.
+
+`test/backup/video-compress.test.js` runs a real ffmpeg (skipped without one): a browser-like WebM (VP9 + Opus, 720p, 2.5 Mbit/s, grain on every frame) comes out ≥ 3× smaller as H.264 at 720 lines, ffprobe reads it back whole; `small` smaller than `balanced`, a short picture not enlarged, WebM, a small recording kept, a stop, every refusal.
 
 ## Data operation
 
