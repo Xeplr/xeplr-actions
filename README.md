@@ -164,6 +164,7 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `emailDownloadAttachments` | `email-download-attachments` | Save attachments, optionally filtered by `extension` / `filenameContains`, named by `fileName` (see [Saving files](#saving-files-names-and-a-name-already-taken)). `{ count, saved[], path, skipped, existing[] }`. |
 | `fileList` | `file-list` | The files in a folder, optionally matching `pattern` (`*.csv`, `Bank-2026-??.pdf`), sorted by name or date. `{ files[{ name, path, size, modifiedAt }], count }`. "Is it there?" is the exact name and `count`. See [Where files are](#where-files-are-one-data-root-a-folder-per-tenant). |
 | `s3Upload` | `s3-upload` | One file to an S3 bucket (or an S3-compatible `endpoint`), in parts, with a SHA-256 checksum. Only writes. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
+| `driveUpload` | `drive-upload` | One file to a folder of a Google Workspace shared drive, signed in with a service account key; resumable, in 8 MB pieces, a failed piece resumed where Google got to. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
 | `folderArchive` | `folder-archive` | A folder of the tenant's own data folder to one `.tar.gz` (`tar`, no shell); its `backups/` and `tmp/` always left out. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
 | `fileRead` | `file-read` | A CSV, text, Excel, JSON or NDJSON file as rows (format from the extension). `{ rows, count, columns, truncated }`, at most `maxRows` (50,000). |
 | `fileMove` | `file-move` | Move or copy a file into a folder (made if missing) or to a new name; `ifExists` as every saving step. `{ path, name, moved, skipped }`. |
@@ -260,6 +261,8 @@ Message ids are IMAP UIDs **scoped to `folder`**, and a move changes the id — 
 
 ## Backups: `db-dump`, `folder-archive` and `s3-upload`
 
+(Also `drive-upload`: the same send-away step for a Google Workspace shared drive.)
+
 A backup is two steps: make one file — a database's dump, or a folder's archive — then send the file away.
 
 ```js
@@ -324,7 +327,25 @@ await runAction({ name: 's3-upload', input: {
   ```
 - Peers, optional: `@aws-sdk/client-s3` and `@aws-sdk/lib-storage` (`^3`). Missing → the step says to install them.
 
-`test/backup/` checks all three: `folder-archive` with a real `tar` (patterns left out, `backups/` and `tmp/` never in it, outside paths and links refused); the dump programs with a stand-in on `PATH` (arguments, password only in the environment, a failure leaving no file), a real `pg_dump` restored with `pg_restore --list` when Postgres is here, and the upload against an S3 stand-in (one PUT, then parts, a SHA-256 checksum, never a read).
+**drive-upload**
+
+| input | |
+|---|---|
+| `connection` | `{ key, folder }` — `key` the JSON key file Google gives a service account (text or object), `folder` a folder's link (`https://drive.google.com/drive/folders/…`) or id. `endpoint` only for a stand-in. |
+| `filePath` | The file, in the tenant's folder. |
+| `name` | The file's name in Drive. Default: its own name. Slashes become `_`. |
+| `deleteAfter` | `true`: the local file is deleted once it is uploaded. |
+| `contentType` | Default `application/octet-stream`. |
+
+→ `{ id, name, folder, bytes, webViewLink, deleted }`
+
+- **A shared drive only.** A service account has no storage of its own, so a folder in someone's My Drive refuses it (`NOT_SHARED_DRIVE`, said in words). Setting up: Google Cloud → IAM → Service accounts → Keys → Add key → JSON, and turn on the Google Drive API for that project; then add the account's address to the shared drive as **Content manager**.
+- **Sign-in is `signIn.js`'s `jwt`** (scope `…/auth/drive`), the same as the Google Sheets reader: the token is kept until it runs out, sealed in Redis when `XEPLR_RUNS_STORE=redis`.
+- **Resumable, in 8 MB pieces** (Google wants multiples of 256 KiB), one piece in memory. A dropped connection or a 5xx waits (1 s, 2 s, 4 s…, five times), asks Google where it got to (`Content-Range: bytes */<size>`) and goes on from there — never a byte twice. `system.signal` stops it; `system.onProgress({ bytes })` after each piece.
+- **`checkFolder(connection)`** (exported on the action) signs in and opens the folder without writing: a host's connection type calls it from its **Test** button. It says whether the folder is in a shared drive and may take files.
+- No peers: Node's `fetch` and `crypto`.
+
+`test/backup/` checks all four (`drive-upload` against a Google stand-in: the signed sign-in, pieces, a failed piece resumed, every refusal): `folder-archive` with a real `tar` (patterns left out, `backups/` and `tmp/` never in it, outside paths and links refused); the dump programs with a stand-in on `PATH` (arguments, password only in the environment, a failure leaving no file), a real `pg_dump` restored with `pg_restore --list` when Postgres is here, and the upload against an S3 stand-in (one PUT, then parts, a SHA-256 checksum, never a read).
 
 ## Data operation
 
