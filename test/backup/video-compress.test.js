@@ -128,13 +128,15 @@ test('refusals: not a video, outside the folder, bad settings, no ffmpeg', async
   fs.writeFileSync(path.join(dir, 'notes.webm'), 'not a video');
   if (have) {
     var bad = await runAction(compress, { filePath: 'videos/notes.webm' });
-    assert.strictEqual(bad.error.code, 'FFMPEG_FAILED');
+    assert.ok(['FFMPEG_FAILED', 'NOT_A_VIDEO'].indexOf(bad.error.code) !== -1, bad.error.code);
+    assert.ok(bad.error.message.indexOf(root) === -1, 'no server path in the words: ' + bad.error.message);
     // Bytes that are no video at all, but that ffmpeg could read some sound
     // out of: refused, and the file is not deleted.
     fs.writeFileSync(path.join(dir, 'junk.webm'), Buffer.concat([Buffer.alloc(1000, 1), Buffer.alloc(2000, 2), Buffer.alloc(500, 3)]));
     var junk = await runAction(compress, { filePath: 'videos/junk.webm', deleteSource: true });
     assert.strictEqual(junk.status, 'failed');
-    assert.strictEqual(junk.error.code, 'FFMPEG_FAILED');
+    assert.strictEqual(junk.error.code, 'NOT_A_VIDEO');
+    assert.ok(junk.error.message.indexOf(root) === -1, 'no server path in the words: ' + junk.error.message);
     assert.ok(fs.existsSync(path.join(dir, 'junk.webm')), 'the source is kept');
     assert.ok(!fs.readdirSync(dir).some(function(f) { return /^junk\.mp4/.test(f); }));
     assert.ok(!fs.readdirSync(dir).some(function(f) { return /notes\.mp4/.test(f); }));
