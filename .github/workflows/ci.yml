@@ -91,13 +91,17 @@ jobs:
       # their tests with no dependencies at all and failed on missing modules.
       # The SFTP server makes a new key each run: read it from the server
       # itself, as a person confirms it with a server's owner. The Redis test
-      # asks redis-cli.
-      - name: SFTP host key, redis-cli
+      # asks redis-cli. video-compress's tests run a real ffmpeg (and ffprobe to
+      # read the result back): without it they would be skipped, and CI fails
+      # them instead (test/backup/video-compress.test.js).
+      - name: SFTP host key, redis-cli, ffmpeg
         run: |
           for i in $(seq 1 30); do key=$(ssh-keyscan -p 2222 -t ed25519 127.0.0.1 2>/dev/null | ssh-keygen -lf - 2>/dev/null | awk '{print $2}'); [ -n "$key" ] && break; sleep 2; done
           [ -n "$key" ] || { echo "::error::the SFTP server did not answer"; exit 1; }
           echo "SFTP_TEST_HOST_KEY=$key" >> "$GITHUB_ENV"
           sudo apt-get install -y -qq redis-tools >/dev/null
+          sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
+          ffmpeg -version | head -1
 
       - name: Install
         run: |

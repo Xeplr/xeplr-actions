@@ -20,7 +20,13 @@ var PROBE = (function() {
   return fs.existsSync(probe) ? probe : 'ffprobe';
 })();
 var have = childProcess.spawnSync(BIN, ['-version']).status === 0 && childProcess.spawnSync(PROBE, ['-version']).status === 0;
+// Skipped without ffmpeg on a person's machine; on CI (which installs it,
+// .github/workflows/ci.yml) a missing ffmpeg fails instead, so these tests
+// cannot quietly stop running there.
 var skip = have ? false : 'no ffmpeg/ffprobe on this machine';
+if (!have && process.env.CI) {
+  test('ffmpeg is installed on CI', function() { assert.fail('CI has no ffmpeg/ffprobe: install it in .github/workflows/ci.yml, or these tests are skipped'); });
+}
 
 function make(name, seconds, opts) {
   var o = opts || {};
