@@ -160,6 +160,11 @@ test('refusals: not a video, outside the folder, bad settings, no ffmpeg', async
   assert.strictEqual(same.error.code, 'SAME_FILE');
   var none = await runAction(compress, { filePath: 'videos/notes.webm' }, { system: { ffmpegPath: path.join(dir, 'no-such-ffmpeg') } });
   assert.strictEqual(none.error.code, 'MISSING_DEPENDENCY');
+  // An ffmpeg that is there but cannot be started (not executable): its own error, not "not found".
+  fs.writeFileSync(path.join(dir, 'not-runnable'), 'x', { mode: 0o644 });
+  var cannot = await runAction(compress, { filePath: 'videos/notes.webm' }, { system: { ffmpegPath: path.join(dir, 'not-runnable') } });
+  assert.strictEqual(cannot.status, 'failed');
+  assert.notStrictEqual(cannot.error.code, 'MISSING_DEPENDENCY');
 });
 
 test('the command line: a list, local files only, no shell', function() {
