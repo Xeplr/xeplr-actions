@@ -297,7 +297,9 @@ test('sample: the first rows and their columns, then the read stops', async func
 });
 
 test('kinds: every source kind, and what each asks for', function() {
-  assert.deepStrictEqual(sources.kinds().map(function(k) { return k.kind; }), ['database', 'files', 'google-sheets', 'shopify', 'meta-ads']);
+  assert.deepStrictEqual(sources.kinds().map(function(k) { return k.kind; }), ['database', 'files', 'google-sheets', 'shopify', 'meta-ads', 'google-analytics']);
+  var ga = sources.readerFor('google-analytics').inputs.map(function(f) { return f.name; });
+  assert.deepStrictEqual(ga, ['propertyId', 'dimensions', 'metrics', 'since', 'until']);
   var sheets = sources.readerFor('google-sheets').inputs.map(function(f) { return f.name; });
   assert.deepStrictEqual(sheets, ['spreadsheet', 'sheet', 'headerRow']);
   var files = sources.readerFor('files').inputs.map(function(f) { return f.name; });
