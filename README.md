@@ -164,7 +164,7 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `emailDownloadAttachments` | `email-download-attachments` | Save attachments, optionally filtered by `extension` / `filenameContains`, named by `fileName` (see [Saving files](#saving-files-names-and-a-name-already-taken)). `{ count, saved[], path, skipped, existing[] }`. |
 | `fileList` | `file-list` | The files in a folder, optionally matching `pattern` (`*.csv`, `Bank-2026-??.pdf`), sorted by name or date. `{ files[{ name, path, size, modifiedAt }], count }`. "Is it there?" is the exact name and `count`. See [Where files are](#where-files-are-one-data-root-a-folder-per-tenant). |
 | `s3Upload` | `s3-upload` | One file to an S3 bucket (or an S3-compatible `endpoint`), in parts, with a SHA-256 checksum. Only writes. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
-| `driveUpload` | `drive-upload` | One file to a folder of a Google Workspace shared drive, signed in with a service account key; resumable, in 8 MB pieces, a failed piece resumed where Google got to. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
+| `driveUpload` | `drive-upload` | One file to Google Drive: a shared-drive folder with a service account key, or the app's own folder in a person's Drive (a Gmail account too) they signed in to; resumable, in 8 MB pieces, a failed piece resumed where Google got to. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
 | `videoCompress` | `video-compress` | A video in the tenant's folder made smaller before it is stored (S3, Drive): H.264 MP4 (or VP9 WebM) at a set quality with a bitrate ceiling, never bigger than the source. Needs ffmpeg. See [video-compress](#video-compress-a-recording-made-smaller-before-it-is-stored). |
 | `folderArchive` | `folder-archive` | A folder of the tenant's own data folder to one `.tar.gz` (`tar`, no shell); its `backups/` and `tmp/` always left out. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
 | `fileRead` | `file-read` | A CSV, text, Excel, JSON or NDJSON file as rows (format from the extension). `{ rows, count, columns, truncated }`, at most `maxRows` (50,000). |
@@ -334,7 +334,7 @@ await runAction({ name: 's3-upload', input: {
 
 | input | |
 |---|---|
-| `connection` | `{ key, folder }` — `key` the JSON key file Google gives a service account (text or object), `folder` a folder's link (`https://drive.google.com/drive/folders/…`) or id. `endpoint` only for a stand-in. |
+| `connection` | Either `{ key, folder }` — `key` the JSON key file Google gives a service account (text or object), `folder` a folder's link (`https://drive.google.com/drive/folders/…`) or id — or `{ account: { refreshToken, clientId, clientSecret, email? }, folderName? }`, a person's own Drive (below). `endpoint` and `account.tokenUrl` only for a stand-in. |
 | `filePath` | The file, in the tenant's folder. |
 | `name` | The file's name in Drive. Default: its own name. Slashes become `_`. |
 | `deleteAfter` | `true`: the local file is deleted once it is uploaded. |
@@ -342,13 +342,14 @@ await runAction({ name: 's3-upload', input: {
 
 → `{ id, name, folder, bytes, webViewLink, deleted }`
 
-- **A shared drive only.** A service account has no storage of its own, so a folder in someone's My Drive refuses it (`NOT_SHARED_DRIVE`, said in words). Setting up: Google Cloud → IAM → Service accounts → Keys → Add key → JSON, and turn on the Google Drive API for that project; then add the account's address to the shared drive as **Content manager**.
-- **Sign-in is `signIn.js`'s `jwt`** (scope `…/auth/drive`), the same as the Google Sheets reader: the token is kept until it runs out, sealed in Redis when `XEPLR_RUNS_STORE=redis`.
+- **With a key: a shared drive only.** A service account has no storage of its own, so a folder in someone's My Drive refuses it (`NOT_SHARED_DRIVE`, said in words). Setting up: Google Cloud → IAM → Service accounts → Keys → Add key → JSON, and turn on the Google Drive API for that project; then add the account's address to the shared drive as **Content manager**.
+- **A person's own Drive — a Gmail account works.** They signed in once in the browser (`@xeplr/connections`' Google Drive (sign in) connection: the app's Google OAuth client, scope `…/auth/drive.file`), and the refresh token signs in each time (`signIn.js`'s `oauth2-refresh`). `drive.file` lets the app see only what it made, so it makes its own folder, `folderName` (default `Uploads`), in their My Drive on the first upload and finds it by name after; they may move, rename-back or share it. Two uploads at once in one process make one folder. `folder` (an id of a folder the app made) may be given instead. Refusals in words: a sign-in Google took back (`SIGN_IN_EXPIRED` — sign in again), a full Drive (`DRIVE_FULL`), the folder deleted (`FOLDER_NOT_FOUND`).
+- **Sign-in with a key is `signIn.js`'s `jwt`** (scope `…/auth/drive`), the same as the Google Sheets reader: the token is kept until it runs out, sealed in Redis when `XEPLR_RUNS_STORE=redis`.
 - **Resumable, in 8 MB pieces** (Google wants multiples of 256 KiB), one piece in memory. A dropped connection or a 5xx waits (1 s, 2 s, 4 s…, five times), asks Google where it got to (`Content-Range: bytes */<size>`) and goes on from there — never a byte twice. `system.signal` stops it; `system.onProgress({ bytes })` after each piece.
-- **`checkFolder(connection)`** (exported on the action) signs in and opens the folder without writing: a host's connection type calls it from its **Test** button. It says whether the folder is in a shared drive and may take files.
+- **`checkFolder(connection)`** (exported on the action) signs in and opens the folder without writing a file: a host's connection type calls it from its **Test** button. With a key it says whether the folder is in a shared drive and may take files; with a person's sign-in it finds the app's folder, or makes it (empty).
 - No peers: Node's `fetch` and `crypto`.
 
-`test/backup/` checks all four (`drive-upload` against a Google stand-in: the signed sign-in, pieces, a failed piece resumed, every refusal): `folder-archive` with a real `tar` (patterns left out, `backups/` and `tmp/` never in it, outside paths and links refused); the dump programs with a stand-in on `PATH` (arguments, password only in the environment, a failure leaving no file), a real `pg_dump` restored with `pg_restore --list` when Postgres is here, and the upload against an S3 stand-in (one PUT, then parts, a SHA-256 checksum, never a read).
+`test/backup/` checks all four (`drive-upload` against a Google stand-in: the signed sign-in, pieces, a failed piece resumed, every refusal; `drive-upload-personal`: the refresh sign-in, the app's folder made once and found after, a given folder, every refusal): `folder-archive` with a real `tar` (patterns left out, `backups/` and `tmp/` never in it, outside paths and links refused); the dump programs with a stand-in on `PATH` (arguments, password only in the environment, a failure leaving no file), a real `pg_dump` restored with `pg_restore --list` when Postgres is here, and the upload against an S3 stand-in (one PUT, then parts, a SHA-256 checksum, never a read).
 
 ## video-compress: a recording made smaller before it is stored
 
