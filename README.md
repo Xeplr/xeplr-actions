@@ -174,6 +174,7 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `shopifyAnalytics` | `shopify-analytics` | A Shopify store's analytics (sessions, sales, conversion, traffic, …) with ShopifyQL, **picked** (`dataset`, `measures`, `groupBy`, `timeGrain`) or **typed** (`shopifyql`), into a table. See [Reading a service into a table](#reading-a-service-into-a-table-shopify-google-sheets-meta-ads). |
 | `googleSheets` | `google-sheets` | One tab of a Google Sheet (`spreadsheet` link, `sheet` tab, `headerRow`) into a table; date cells as dates. |
 | `metaAds` | `meta-ads` | Meta (Facebook / Instagram) ad results (`adAccountIds`, `rows`, `level`, `fields`, `breakdowns`, `timeIncrement`) into a table, through a background report — or actions as rows, or the account's campaigns / ad sets / ads (`rows`). |
+| `googleAnalytics` | `google-analytics` | A Google Analytics 4 property's report (`propertyId`, `dimensions` ≤ 9, `metrics` ≤ 10, `since`/`until`) into a table, through the Data API's `runReport`. See [Reading a service into a table](#reading-a-service-into-a-table-shopify-google-sheets-meta-ads-google-analytics). |
 | `spawnProgram`, `dbQuery` | — | **Placeholders.** Empty modules with no `name` or `execute`; `register()` rejects them. |
 
 ### Connections
@@ -207,7 +208,7 @@ For `mode: 'table'` the source's declared column types (`getTableSchema`) are pa
 
 | input | meaning |
 |---|---|
-| `sourceKind` | `database` · `files` · `google-sheets` · `shopify` · `meta-ads` |
+| `sourceKind` | `database` · `files` · `google-sheets` · `shopify` · `meta-ads` · `google-analytics` |
 | `sourceConnectionInfoId` | The saved connection the source reads through: a database login, or an API connection for the services. The host swaps it for `sourceConnection` (and `sourceDbType`), as for every action. Files need none. |
 | `source` | The kind's own settings — what `sources.readerFor(kind).inputs` lists. `database`: `mode`, `table`, `sql`, `params`, `where` (as `db-move`). `files`: `sourceType` (`local` or `sftp`, whose login is `sourceConnectionInfoId`), `folder` + `pattern` (`sales_*.csv`; `*` and `?`, no case; empty = every file) or one `sourcePath`, `format`, `formatConfig` (as `file-upload`), `fileColumn` (default `source_file`). The services: their action's own report inputs (`spreadsheet`, `sheet`, `headerRow`; `dataset`, `measures`, `groupBy`, `timeGrain` or `shopifyql`; `adAccountIds`, `level`, `fields`, …). |
 | `columns` | `[{ from, to }]`. Only listed columns are written, renamed; omitted = every column as it is. |
@@ -235,6 +236,7 @@ A `database` source goes to `db-move` unchanged, so its SQL, declared column typ
 - `syncKinds(kind)` → the **kinds of data a service's sync offers to tick**, each one table: `[{ key, label, group, table, settings, dateColumn, description? }]`, `settings` being that kind's own source settings (a copy each call). `[]` for a kind with no fixed list (database, files, a sheet).
   - `shopify` — **30 kinds**, one ShopifyQL dataset each (sales, sessions, customers, inventory, payments, campaign sales, …), by day, with **every measure the dataset has** (Shopify's schema reference, API 2026-10, checked against a real store: deprecated, list-valued and rolling-90-day measures left out). Tables `shopify_<dataset>`, date column `day`.
   - `meta-ads` — **9 kinds**: ad results by day at the ad (`meta_ads_daily`), the same split by age and gender, country, platform and placement, device; **actions** (`meta_ads_actions`, a row per ad, day and action); and the account's **campaigns**, **ad sets** and **ads** (`meta_campaigns`, `meta_adsets`, `meta_ads`; no date column — read whole).
+  - `google-analytics` — **11 kinds**, all by day: traffic (`ga_traffic`), by channel, by source and medium, by campaign, landing pages, pages, devices, countries and cities, events, ecommerce (purchases, revenue, add-to-carts, checkouts, buyers) and products (`ga_items`). Each within Google's limits (10 metrics, 9 dimensions); date column `date`.
 
 ### db-procedure
 
@@ -572,7 +574,7 @@ await runAction({ name: 'http-request', input: {
 - **Not yet:** paging through many pages of results. (The service readers below page by themselves.)
 - **One copy of the call:** `lib/apiCall.js` (`send`, `json`) — the address, sign-in, retries and the 401 renewal — is shared by `http-request` and the service readers.
 
-## Reading a service into a table: Shopify, Google Sheets, Meta Ads
+## Reading a service into a table: Shopify, Google Sheets, Meta Ads, Google Analytics
 
 Three actions read a service page by page and load the rows into a table, with the **same target inputs as `file-upload`** (`dbType`, `dbConnection`, `targetTable`, `primaryKeys`, `mode`, `movementId`, `batchSize`, `concurrency` — `lib/uploader/toTable.js`, one copy). Each signs in with a **saved API connection** (`connectionInfoId`, resolved by the host), so no key is ever in a step or a run's record.
 
@@ -587,6 +589,7 @@ Every one of them:
 | `shopify-analytics` | `https://<shop>.myshopify.com/admin/api/2026-10`; `oauth2` at `https://<shop>.myshopify.com/admin/oauth/access_token` with the app's client id and secret, `header: 'X-Shopify-Access-Token'`, `prefix: ''` (a Dev Dashboard app installed on the store; a 24-hour token, renewed) — or `apiKey` in that header for an older `shpat_…` token. The app needs **`read_reports`**. | `shopifyqlQuery`. A report without its own `LIMIT` is read `LIMIT 1000 OFFSET n` (an answer holds at most 1,000 rows), in a fixed order. Numbers by the column's `dataType`. `THROTTLED` waits for the budget's `windowResetAt`. A ShopifyQL mistake fails with Shopify's words (`SHOPIFYQL_INVALID`). |
 | `google-sheets` | `https://sheets.googleapis.com/v4`; `serviceAccount` (share the sheet with the key's `client_email`) or `oauth2` + `authorization_code`; scope `https://www.googleapis.com/auth/spreadsheets.readonly` | `values.get` in pages of 10,000 rows, unformatted. Columns the sheet formats as a date / time / date-time are turned from day numbers into ISO text. Blank headers become `column_<n>`, repeats `_2`; empty rows skipped. A tab that is not there names the tabs that are. |
 | `meta-ads` | `https://graph.facebook.com/v<version>` (the version lives in the connection); `bearer` with a system user token that has **`ads_read`** | A background Insights report per ad account (`POST /act_<id>/insights`, its status asked every 3 s, then `paging.next`). Numbers made numbers, `*_id` kept as text; list measures (`actions`, …) become a column per type (`actions__link_click`). Rate limits (codes 4, 17, 32, 613, 80000–80014) wait and try again. No range: the last 30 days. **`rows`**: `results` (the report, default), `actions` (a row per ad, day and action: `action_type`, `actions` = its count, `action_value`; always at the ad), or `campaigns` / `adsets` / `ads` (`GET /act_<id>/<rows>`, every page: names, status, objective, budgets in the currency's minor unit, dates; the id named `campaign_id` / `adset_id` / `ad_id`; no date range). |
+| `google-analytics` | `https://analyticsdata.googleapis.com/v1beta`, the connection's `propertyId` (or the `propertyId` input: the number in Admin → Property details, never the `G-` id); `serviceAccount` with scope `analytics.readonly` — the key's `client_email` a **Viewer** on the property, the **Google Analytics Data API** on in its Cloud project | `POST /properties/<id>:runReport`, pages of 10,000 in a fixed order (every dimension ascending), the next page by `offset` until `rowCount`. `date` (20261210) becomes 2026-12-10, metrics numbers, other dimensions text. At most 10 metrics and 9 dimensions (refused before asking). Refusals say what to do: `GA_PERMISSION` (add the Viewer), `GA_API_DISABLED` (turn the API on), `GA_INVALID` (Google's reason), `GA_QUOTA`. No range: the last 30 days. |
 
 **Outbound calls.** These reach `*.myshopify.com`, `*.googleapis.com` and `graph.facebook.com` — only once a company has saved a connection to that service.
 

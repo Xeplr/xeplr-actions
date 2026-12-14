@@ -12,6 +12,8 @@
 //             with the key's client_email), GOOGLE_TEST_TAB (optional)
 //   Meta      META_TEST_TOKEN (a system user token with ads_read), META_TEST_AD_ACCOUNT (act_…),
 //             META_TEST_API_VERSION (e.g. v24.0)
+//   GA4       GA_TEST_SA_KEY_FILE (a service account key file, its client_email a Viewer on the
+//             property; the Analytics Data API on in its project), GA_TEST_PROPERTY (the property id)
 //   and Postgres: PG_HOST, PG_PORT, PG_USER, PG_PASSWORD.
 //
 // What only these tests can run, for the pre-commit coverage gate: when the
@@ -19,6 +21,7 @@
 // @live-only lib/builtins/connectors/shopify-analytics.js when SHOPIFY_TEST_SHOP,PG_HOST
 // @live-only lib/builtins/connectors/google-sheets.js when GOOGLE_TEST_SA_KEY_FILE,GOOGLE_TEST_SHEET,PG_HOST
 // @live-only lib/builtins/connectors/meta-ads.js when META_TEST_TOKEN,META_TEST_AD_ACCOUNT,META_TEST_API_VERSION,PG_HOST
+// @live-only lib/builtins/connectors/google-analytics.js when GA_TEST_SA_KEY_FILE,GA_TEST_PROPERTY,PG_HOST
 var nodeTest = require('node:test');
 var assert = require('node:assert');
 var fs = require('fs');
@@ -43,12 +46,13 @@ var SHOPIFY_SKIP = needs(['SHOPIFY_TEST_SHOP'], 'Shopify') ||
     : 'Shopify needs SHOPIFY_TEST_TOKEN, or SHOPIFY_TEST_CLIENT_ID and SHOPIFY_TEST_CLIENT_SECRET');
 var GOOGLE_SKIP = needs(['GOOGLE_TEST_SA_KEY_FILE', 'GOOGLE_TEST_SHEET'], 'Google Sheets');
 var META_SKIP = needs(['META_TEST_TOKEN', 'META_TEST_AD_ACCOUNT', 'META_TEST_API_VERSION'], 'Meta Ads');
+var GA_SKIP = needs(['GA_TEST_SA_KEY_FILE', 'GA_TEST_PROPERTY'], 'Google Analytics');
 
 var pool = null;
 function tempTable(p) { return p + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6); }
 
 nodeTest.before(async function() {
-  if (SHOPIFY_SKIP && GOOGLE_SKIP && META_SKIP) return;
+  if (SHOPIFY_SKIP && GOOGLE_SKIP && META_SKIP && GA_SKIP) return;
   var admin = new pg.Pool(Object.assign({}, CONN, { database: 'postgres', connectionTimeoutMillis: 3000 }));
   var res = await admin.query("SELECT 1 FROM pg_database WHERE datname='xeplr_actions_test'");
   if (res.rows.length === 0) await admin.query('CREATE DATABASE xeplr_actions_test');
@@ -156,6 +160,21 @@ nodeTest('Meta Ads: campaigns per day into a table, through a background report'
     assert.strictEqual(r.result.status, 'success', r.result.error && r.result.error.message);
     assert.ok(r.lines.some(function(l) { return /report 100%/.test(l); }), r.lines.join('\n'));
   } finally { await drop(table); }
+});
+
+nodeTest('Google Analytics: every sync kind, by day, into a table each', { skip: GA_SKIP || false }, async function() {
+  var connection = { baseUrl: 'https://analyticsdata.googleapis.com/v1beta', propertyId: e.GA_TEST_PROPERTY,
+    auth: { type: 'serviceAccount', key: fs.readFileSync(e.GA_TEST_SA_KEY_FILE, 'utf8'), scope: 'https://www.googleapis.com/auth/analytics.readonly' } };
+  var kinds = require('../../lib/move/readers').syncKinds('google-analytics');
+  for (var i = 0; i < kinds.length; i++) {
+    var table = tempTable('ga_' + kinds[i].key);
+    try {
+      var r = await run(builtins.googleAnalytics, Object.assign({ connection: connection, targetTable: table,
+        since: new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10) }, kinds[i].settings));
+      assert.strictEqual(r.result.status, 'success', kinds[i].key + ': ' + (r.result.error && r.result.error.message));
+      assert.ok(r.lines.some(function(l) { return /^Page 1: /.test(l); }), r.lines.join('\n'));
+    } finally { await drop(table); }
+  }
 });
 
 nodeTest('a stopped run stops: no more pages are asked for', { skip: (SHOPIFY_SKIP && GOOGLE_SKIP) || false }, async function() {
