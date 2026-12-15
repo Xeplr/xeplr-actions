@@ -20,12 +20,14 @@ var PROBE = (function() {
   return fs.existsSync(probe) ? probe : 'ffprobe';
 })();
 var have = childProcess.spawnSync(BIN, ['-version']).status === 0 && childProcess.spawnSync(PROBE, ['-version']).status === 0;
-// Skipped without ffmpeg on a person's machine; on CI (which installs it,
-// .github/workflows/ci.yml) a missing ffmpeg fails instead, so these tests
-// cannot quietly stop running there.
+// Skipped without ffmpeg — on a person's machine, and in the Release
+// workflow, which installs nothing (as the database suites skip there). The
+// CI workflow installs ffmpeg and says so with XEPLR_TEST_FFMPEG=1: there a
+// missing ffmpeg fails instead, so these tests cannot quietly stop running
+// where coverage is measured. (Not process.env.CI: every workflow sets it.)
 var skip = have ? false : 'no ffmpeg/ffprobe on this machine';
-if (!have && process.env.CI) {
-  test('ffmpeg is installed on CI', function() { assert.fail('CI has no ffmpeg/ffprobe: install it in .github/workflows/ci.yml, or these tests are skipped'); });
+if (!have && process.env.XEPLR_TEST_FFMPEG === '1') {
+  test('ffmpeg is installed where it is promised', function() { assert.fail('XEPLR_TEST_FFMPEG=1 but there is no ffmpeg/ffprobe: install it (.github/workflows/ci.yml), or these tests are skipped'); });
 }
 
 function make(name, seconds, opts) {
