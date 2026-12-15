@@ -156,6 +156,7 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `notifySlack` | `notify-slack` | The `slack` sender for `notify` (event `notify`, not a step): a bot into `channel` or a webhook, through a saved connection (`connectionInfoId`). |
 | `notifyEmail` | `notify-email` | The `email` sender for `notify`: a text design as an email through the install's own mail service (`@xeplr/utils`), `to` and `subject` with `{{values}}`. |
 | `notifyApi` | `notify-api` | The `api` sender for `notify`: hands the call on to another system's API through a saved API connection — the call as received, the design's words, or both. No design needed for the first. |
+| `notifyWhatsapp` | `notify-whatsapp` | The `whatsapp` sender for `notify`: a WhatsApp message from the business number of a saved WhatsApp connection (Meta's Cloud API) — an approved template with `{{values}}`, or a text design's words within 24 hours of the person writing. No design needed for a template. |
 | `pushSend` | `push-send` | A push notification on people's phones and computers, even with the app closed, by `emails` and/or `userIds`: `title` (required), `body`, `url` (a page of the app a tap opens), `tag`. Returns `{ devices, sent, removed, failed }`. Through [`@xeplr/push`](https://www.npmjs.com/package/@xeplr/push), which the host sets up. |
 | `emailRead` | `email-read` | List messages, newest first, with `unread_only`, `limit` (1–1000, default 50), `since`, `from_equals`, `from_contains`, `subject_contains`, `body: 'full' \| 'text' \| 'none'`, optional NDJSON spooling. |
 | `emailMove` | `email-move` | Move a message (`messageId`, `folder`) to `toFolder`. |
@@ -488,6 +489,7 @@ register(builtins.notify);
 register(builtins.notifySlack);          // the `slack` sender
 register(builtins.notifyEmail);          // the `email` sender
 register(builtins.notifyApi);            // the `api` sender
+register(builtins.notifyWhatsapp);       // the `whatsapp` sender
 
 { name: 'notify', input: {
   data: '{trigger.body}',
@@ -498,7 +500,10 @@ register(builtins.notifyApi);            // the `api` sender
     { label: 'Customer', design: textDesign, sender: 'email',
       to: '{{customer.email}}, ops@acme.com', subject: 'Order {{order_id}} is {{status}}' },
     { label: 'Orders system', sender: 'api',                          // no design: the call as received
-      connectionInfoId: 'orders-api', method: 'POST', path: '/orders/{{order_id}}/events' }
+      connectionInfoId: 'orders-api', method: 'POST', path: '/orders/{{order_id}}/events' },
+    { label: 'WhatsApp the customer', sender: 'whatsapp', connectionInfoId: 'shop-whatsapp',
+      to: '{{customer.phone}}', templateName: 'order_update', templateLanguage: 'en',
+      templateValues: ['{{customer.name}}', '{{order_id}}'] }
   ]
 } }
 ```
@@ -538,8 +543,30 @@ register(builtins.notifyApi);            // the `api` sender
   fails the line naming the status and the start of the answer (`HTTP_422`).
   The line's output says `channel` (`POST /v1/orders/A%2F42/events`) and
   `status`.
+- **The `whatsapp` sender** sends through Meta's WhatsApp Cloud API from the
+  business number of a saved WhatsApp connection (`connectionInfoId`; the host
+  resolves it to `{ baseUrl: 'https://graph.facebook.com/v<version>', auth: {
+  type: 'bearer', token }, phoneNumberId }`), by `lib/apiCall.js`, 30 s per
+  call. `to`: numbers with the country code, separated by commas, each may be
+  a `{{value}}`; `+91 98765-43210` and `0091…` are both `919876543210`; each
+  once, at most 50, one call per number. `sendAs`: `template` (default — a
+  template approved in WhatsApp Manager: `templateName`, `templateLanguage`
+  (default `en`), `templateValues` = the words for its `{{1}}`, `{{2}}` … in
+  order, each with `{{values}}`; **no design needed**) or `text` (the text
+  design's words; WhatsApp delivers these only within 24 hours of the person's
+  last message to the business). **Never tried again**: a call that timed out
+  may have been delivered, and a second try would send it twice; a failure
+  after some numbers were sent names them (`Already sent to …`). The line's
+  output keeps `messages: [{ to, id }]` (Meta's `wamid` ids). Refusals, in
+  Meta's words plus what to do: `WHATSAPP_NO_CONNECTION`,
+  `WHATSAPP_NO_RECIPIENT`, `WHATSAPP_BAD_NUMBER`, `WHATSAPP_TOO_MANY`,
+  `WHATSAPP_NO_TEMPLATE`, `WHATSAPP_EMPTY_VALUE`, `WHATSAPP_NO_MESSAGE`,
+  `WHATSAPP_TOKEN` (190), `WHATSAPP_PERMISSION` (10/200),
+  `WHATSAPP_WINDOW_CLOSED` (131047: send a template), `WHATSAPP_TEMPLATE`
+  (132000/132001/132012), `WHATSAPP_UNDELIVERABLE` (131026),
+  `WHATSAPP_SLOW_DOWN`, `WHATSAPP_REFUSED`.
 - **A design is optional** only for a sender registered with
-  `designOptional: true` (today `api`); the step then hands it
+  `designOptional: true` (today `api` and `whatsapp`); the step then hands it
   `message: null`.
 - **Failing**: a line that fails does not stop the others; the step fails
   naming each (`NOTIFY_PARTLY_SENT` / `NOTIFY_NOT_SENT`) and keeps `{ sent,
