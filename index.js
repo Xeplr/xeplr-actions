@@ -52,6 +52,11 @@ module.exports = {
   // and read), sample(kind, input, system, n). See lib/move/readers.js.
   sources:       require('./lib/move/readers'),
 
+  // Signed S3 links — a browser sends a file straight to a bucket, the server
+  // only signs: start / links / finish / cancel, uploadLink, downloadLink,
+  // plan, keyFor. See lib/s3/presign.js and README "Signed S3 links".
+  s3:            require('./lib/s3/presign'),
+
   // Primitives (used internally by actions and exposed for consumers writing
   // their own — e.g. a UI wizard showing inferred columns from a CSV sample
   // before actually committing to an import).

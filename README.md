@@ -164,6 +164,8 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `emailDownloadAttachments` | `email-download-attachments` | Save attachments, optionally filtered by `extension` / `filenameContains`, named by `fileName` (see [Saving files](#saving-files-names-and-a-name-already-taken)). `{ count, saved[], path, skipped, existing[] }`. |
 | `fileList` | `file-list` | The files in a folder, optionally matching `pattern` (`*.csv`, `Bank-2026-??.pdf`), sorted by name or date. `{ files[{ name, path, size, modifiedAt }], count }`. "Is it there?" is the exact name and `count`. See [Where files are](#where-files-are-one-data-root-a-folder-per-tenant). |
 | `s3Upload` | `s3-upload` | One file to an S3 bucket (or an S3-compatible `endpoint`), in parts, with a SHA-256 checksum. Only writes. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
+| `s3UploadLink` | `s3-upload-link` | A link that PUTs one file straight into an S3 bucket — for a workflow to email or hand on. Signed for its key, type and (when given) exact size; a day by default, 7 days at most. See [Signed S3 links](#signed-s3-links-straight-to-and-from-the-bucket). |
+| `s3DownloadLink` | `s3-download-link` | A link that downloads one file from an S3 bucket, saved under `fileName`. See [Signed S3 links](#signed-s3-links-straight-to-and-from-the-bucket). |
 | `driveUpload` | `drive-upload` | One file to a folder of a Google Workspace shared drive, signed in with a service account key; resumable, in 8 MB pieces, a failed piece resumed where Google got to. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
 | `videoCompress` | `video-compress` | A video in the tenant's folder made smaller before it is stored (S3, Drive): H.264 MP4 (or VP9 WebM) at a set quality with a bitrate ceiling, never bigger than the source. Needs ffmpeg. See [video-compress](#video-compress-a-recording-made-smaller-before-it-is-stored). |
 | `folderArchive` | `folder-archive` | A folder of the tenant's own data folder to one `.tar.gz` (`tar`, no shell); its `backups/` and `tmp/` always left out. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
@@ -349,6 +351,36 @@ await runAction({ name: 's3-upload', input: {
 - No peers: Node's `fetch` and `crypto`.
 
 `test/backup/` checks all four (`drive-upload` against a Google stand-in: the signed sign-in, pieces, a failed piece resumed, every refusal): `folder-archive` with a real `tar` (patterns left out, `backups/` and `tmp/` never in it, outside paths and links refused); the dump programs with a stand-in on `PATH` (arguments, password only in the environment, a failure leaving no file), a real `pg_dump` restored with `pg_restore --list` when Postgres is here, and the upload against an S3 stand-in (one PUT, then parts, a SHA-256 checksum, never a read).
+
+## Signed S3 links: straight to and from the bucket
+
+The server signs; the file goes from the browser (or whoever holds the link) to the bucket and never through the server. `require('@xeplr/actions').s3` (`lib/s3/presign.js`):
+
+```js
+var s3 = require('@xeplr/actions').s3;
+// The browser says what it will send; the HOST decides where it may go.
+var up = await s3.start(connection, { name: file.name, folder: companyId, bytes: file.size, contentType: file.type }, { maxBytes: 2 * 1024 ** 3 });
+// → { ticket, key, bytes, multipart, partSize, parts, links: [{ partNumber, method: 'PUT', url, headers, bytes }], linksExpireAt, expiresAt }
+await s3.links(connection, up.ticket, [101, 102]);          // more / fresh part links (100 a call)
+await s3.finish(connection, up.ticket, [{ partNumber, etag }], { check: true });   // → { bucket, key, bytes, etag, versionId }
+await s3.cancel(connection, up.ticket);                     // a big upload stopped, its parts dropped
+await s3.uploadLink(connection, { name: 'prices.csv', contentType: 'text/csv' }, { expiresIn: 86400 });
+await s3.downloadLink(connection, { key: up.key, fileName: 'Sales.xlsx' });
+```
+
+- **Small or big.** Up to 64 MB (`singleUpTo`) one PUT; above, a multipart upload in 16 MB parts (`partSize`, 5 MB–5 GB), grown in whole MB when 10,000 parts would not hold the file; 5 TiB at most. Parts go in any order, several at once.
+- **Signed for size and type.** Every link signs `Content-Length` (and the single PUT `Content-Type`), so S3 refuses a body of any other size or type: a ticket for 10 MB cannot carry 5 GB, and `maxBytes` holds. The SDK's default checksum of an empty body is turned off for links (`lib/s3/client.js`), or every real file would be refused.
+- **The ticket** carries the upload's facts (bucket, key, upload id, size, part size, type, expiry), signed with a key made from the connection's secret (or `ticketSecret`), so `links`/`finish`/`cancel` need no table and the browser cannot point them at another key, size or upload (`BAD_TICKET`). A ticket lasts 24 hours (`ticketSeconds`), a link 15 minutes (`linkSeconds`); both at most 7 days, SigV4's ceiling (`BAD_EXPIRY`). `cancel` works after a ticket expires.
+- **Keys stay in the connection's folder.** `name` is made safe (`fileNames.safeName`: no `/`, no `..`), `folder` part by part; a whole `key` must be inside `prefix` (`KEY_OUTSIDE_PREFIX`) and plain (`BAD_KEY`).
+- **`finish` of a small file** has nothing to complete and trusts the caller, unless `{ check: true }` — then a HEAD must find the object at its size (`NOT_UPLOADED`; the key then needs `s3:GetObject`).
+- **The bucket's CORS** must let the app's origin PUT and must expose `ETag` (each part's ETag is needed to finish):
+
+  ```json
+  [{ "AllowedOrigins": ["https://bi.example.com"], "AllowedMethods": ["PUT", "GET"], "AllowedHeaders": ["content-type"], "ExposeHeaders": ["ETag"], "MaxAgeSeconds": 3600 }]
+  ```
+- **The key's permissions:** `s3:PutObject` and `s3:AbortMultipartUpload` on the prefix (as `s3-upload`), plus `s3:GetObject` for download links or `check`.
+- **A link is a permission.** Whoever holds it may write (or read) that one key until it expires; a workflow's step output keeps it in the run's record. Give the shortest life that works.
+- Peers, optional: `@aws-sdk/client-s3` and `@aws-sdk/s3-request-presigner` (`^3`). Missing → the step says to install them. Codes: `NO_BUCKET`, `NO_REGION`, `NO_NAME`, `BAD_KEY`, `KEY_OUTSIDE_PREFIX`, `BAD_SIZE`, `BAD_PART_SIZE`, `BAD_CONTENT_TYPE`, `BAD_EXPIRY`, `TOO_BIG`, `BAD_PARTS`, `BAD_TICKET`, `TICKET_EXPIRED`, `NO_TICKET_SECRET`, `NOT_UPLOADED`, `MISSING_DEPENDENCY`.
 
 ## video-compress: a recording made smaller before it is stored
 
