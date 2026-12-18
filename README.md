@@ -167,6 +167,7 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `s3UploadLink` | `s3-upload-link` | A link that PUTs one file straight into an S3 bucket — for a workflow to email or hand on. Signed for its key, type and (when given) exact size; a day by default, 7 days at most. See [Signed S3 links](#signed-s3-links-straight-to-and-from-the-bucket). |
 | `s3DownloadLink` | `s3-download-link` | A link that downloads one file from an S3 bucket, saved under `fileName`. See [Signed S3 links](#signed-s3-links-straight-to-and-from-the-bucket). |
 | `driveUpload` | `drive-upload` | One file to a folder of a Google Workspace shared drive, signed in with a service account key; resumable, in 8 MB pieces, a failed piece resumed where Google got to. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
+| `driveUploadLink` | `drive-upload-link` | An address that PUTs one file straight into a Google Drive folder — a browser's recording, a partner's export — with either kind of Drive connection; the bytes never pass through the server. The Drive twin of `s3-upload-link`. See [drive-upload-link](#drive-upload-link-straight-into-a-drive-folder). |
 | `videoCompress` | `video-compress` | A video in the tenant's folder made smaller before it is stored (S3, Drive): H.264 MP4 (or VP9 WebM) at a set quality with a bitrate ceiling, never bigger than the source. Needs ffmpeg. See [video-compress](#video-compress-a-recording-made-smaller-before-it-is-stored). |
 | `folderArchive` | `folder-archive` | A folder of the tenant's own data folder to one `.tar.gz` (`tar`, no shell); its `backups/` and `tmp/` always left out. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
 | `fileRead` | `file-read` | A CSV, text, Excel, JSON or NDJSON file as rows (format from the extension). `{ rows, count, columns, truncated }`, at most `maxRows` (50,000). |
@@ -349,6 +350,25 @@ await runAction({ name: 's3-upload', input: {
 - **Resumable, in 8 MB pieces** (Google wants multiples of 256 KiB), one piece in memory. A dropped connection or a 5xx waits (1 s, 2 s, 4 s…, five times), asks Google where it got to (`Content-Range: bytes */<size>`) and goes on from there — never a byte twice. `system.signal` stops it; `system.onProgress({ bytes })` after each piece.
 - **`checkFolder(connection)`** (exported on the action) signs in and opens the folder without writing: a host's connection type calls it from its **Test** button. It says whether the folder is in a shared drive and may take files.
 - No peers: Node's `fetch` and `crypto`.
+
+### drive-upload-link: straight into a Drive folder
+
+The server opens Google's resumable upload with the saved connection's sign-in and hands out only its address; the file goes from the browser (or whoever holds the address) to Drive and never through the server.
+
+| input | |
+|---|---|
+| `connection` | Either Drive connection: `{ key, folder }` (a service account and a shared-drive folder, as `drive-upload`) or `{ clientId, clientSecret, refreshToken, folder?, folderName? }` (Sign in with Google, as `drive-personal-upload`). Told apart by what it holds. |
+| `name` | The file's name in Drive. Required. Slashes become `_`. |
+| `contentType` | What the sender sends. Default `application/octet-stream`. |
+| `origin` | The address of the page that will send it, e.g. `https://app.example.com`. **Needed when a browser sends**: Google answers that page's CORS only for a session opened with it. Without it the file still arrives, but the browser cannot read Google's answer and believes it failed. |
+| `bytes` | Only a file of exactly this size is taken. Default: any size. |
+
+→ `{ name, folder, method: 'PUT', url, headers, bytes, expiresAt }` — send the file with `fetch(url, { method, headers, body })`; Google answers `200` with the file's `id`, `name` and `webViewLink`.
+
+- **The address is the permission, for one file only.** It cannot list, read or delete anything in the Drive. Google keeps it **a week** (its rule; it cannot be made shorter). Once the file is complete, the same address only answers with that file and changes nothing.
+- **The folder, the sign-in and every refusal are the upload's own**: the link is opened by `drive-upload`'s / `drive-personal-upload`'s exported `openSession(connection, { name, contentType, bytes, origin })`, which their own uploads use too.
+- **After the upload:** `fileNamed(connection, name)` (exported on the action) finds the newest file of that name in the connection's folder → `{ id, name, bytes, webViewLink }` or `null`, so the server records what Google has, not what the browser says. (`findFile` on either Drive action, the same.)
+- No peers: Node's `fetch`.
 
 `test/backup/` checks all four (`drive-upload` against a Google stand-in: the signed sign-in, pieces, a failed piece resumed, every refusal): `folder-archive` with a real `tar` (patterns left out, `backups/` and `tmp/` never in it, outside paths and links refused); the dump programs with a stand-in on `PATH` (arguments, password only in the environment, a failure leaving no file), a real `pg_dump` restored with `pg_restore --list` when Postgres is here, and the upload against an S3 stand-in (one PUT, then parts, a SHA-256 checksum, never a read).
 
