@@ -156,6 +156,7 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `notifySlack` | `notify-slack` | The `slack` sender for `notify` (event `notify`, not a step): a bot into `channel` or a webhook, through a saved connection (`connectionInfoId`). |
 | `notifyEmail` | `notify-email` | The `email` sender for `notify`: a text design as an email through the install's own mail service (`@xeplr/utils`), `to` and `subject` with `{{values}}`. |
 | `notifyApi` | `notify-api` | The `api` sender for `notify`: hands the call on to another system's API through a saved API connection — the call as received, the design's words, or both. No design needed for the first. |
+| `notifyAction` | `notify-action` | The `action` sender for `notify`: hands the **whole call** to an action the app registered for calls (`event: 'call'`), which decides what to do with it — save it to a database, anything. The line names only the action (`actionName`); `callActions()` lists those offered. |
 | `pushSend` | `push-send` | A push notification on people's phones and computers, even with the app closed, by `emails` and/or `userIds`: `title` (required), `body`, `url` (a page of the app a tap opens), `tag`. Returns `{ devices, sent, removed, failed }`. Through [`@xeplr/push`](https://www.npmjs.com/package/@xeplr/push), which the host sets up. |
 | `emailRead` | `email-read` | List messages, newest first, with `unread_only`, `limit` (1–1000, default 50), `since`, `from_equals`, `from_contains`, `subject_contains`, `body: 'full' \| 'text' \| 'none'`, optional NDJSON spooling. |
 | `emailMove` | `email-move` | Move a message (`messageId`, `folder`) to `toFolder`. |
@@ -540,6 +541,7 @@ register(builtins.notify);
 register(builtins.notifySlack);          // the `slack` sender
 register(builtins.notifyEmail);          // the `email` sender
 register(builtins.notifyApi);            // the `api` sender
+register(builtins.notifyAction);         // the `action` sender
 
 { name: 'notify', input: {
   data: '{trigger.body}',
@@ -590,6 +592,27 @@ register(builtins.notifyApi);            // the `api` sender
   fails the line naming the status and the start of the answer (`HTTP_422`).
   The line's output says `channel` (`POST /v1/orders/A%2F42/events`) and
   `status`.
+- **The `action` sender** hands the whole call to an action of the app's
+  own, registered for calls, and that action decides what to do — which
+  database, which table, add or update. The line says only `actionName`.
+  An action for calls is registered with `event: 'call'` (and a `label`, what
+  a person picks) and is called as `execute({ data, line, signal, log })` —
+  `data` is the call exactly as it came; pass `signal` on to every query.
+  What it returns is kept on the line as `output`; what it throws fails the
+  line (its `code` kept), the other lines still run. `callActions()` →
+  `[{ name, label, description }]` for the line's dropdown; a step or a
+  screen function is never offered or run (`ACTION_NOT_FOUND`), and no action
+  chosen is `ACTION_NOT_CHOSEN`.
+
+  ```js
+  register({
+    name: 'save-shipment-event', label: 'Save shipment updates', event: 'call',
+    execute: async function({ data, signal }) {
+      await knex('shipment_events').insert({ awb: data.awb, status: data.current_status }).timeout(10000);
+      return { saved: 1 };
+    }
+  });
+  ```
 - **A design is optional** only for a sender registered with
   `designOptional: true` (today `api`); the step then hands it
   `message: null`.

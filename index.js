@@ -36,6 +36,9 @@ module.exports = {
   //   senders() → [{ name, label, kinds, inputSchema }] (a line's "Send with")
   registerSender: require('./lib/notify').registerSender,
   senders:        require('./lib/notify').senders,
+  //   callActions() → [{ name, label, description }]: actions registered with
+  //   event 'call' (whole call in, they decide) — a "Run an action" line's dropdown
+  callActions:    require('./lib/notify').callActions,
 
   // Errors
   ActionNotRegisteredError:     errors.ActionNotRegisteredError,
