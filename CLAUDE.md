@@ -6,7 +6,7 @@ uploader (rows → table) and the file formats. NOT a server: no routes, no migr
 
 ## Where things are
 - `index.js` — the public surface; every export points at one file below.
-- `lib/registry.js` — `register()` (validates `name`, `execute`, `event`, peer `requires`; keeps an optional `label`), `get/has/list/clear`.
+- `lib/registry.js` — `register()` (validates `name`, `execute`, `event`, `readOnly`, peer `requires`; keeps an optional `label`, and `readOnly` = true only when declared), `get/has/list/clear`.
 - `lib/runner.js` — `runAction()` (never throws; a failed action's `err.output` is kept; `applySchema` + `coerceScalars()` + `withTimeout()` + `finish()`), `previewAction()`, `PREVIEW_ROWS`.
 - `lib/connections.js` — `resolveConnections()`, `connectionFieldFor()`: `*ConnectionInfoId` → `*Connection` via a host resolver; also inside the items of a top-level list (one level).
 - `lib/notify/index.js` — SENDERS as plugins: `registerSender({ name, label, kinds, designOptional?, inputSchema, send })` → registry action `notify-<name>`, `event: 'notify'`; `senders()`, `senderNamed()`, `senderOf()` (built-in senders export this shape), `messageModel()` (lazy `@xeplr/ui-factory/model`, 1.29+), `fill(m, design, data)` (text → `fillText`, slack → `fillSlack`), `callActions()`/`callActionNamed()` (actions with `event: 'call'`, for the `action` sender). `lib/notify/slackPost.js` — the ONE Slack posting code (`post`, `slackClient`, `escapeText`, `refuse`) for slack-send and the slack sender.
