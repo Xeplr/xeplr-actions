@@ -157,6 +157,7 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `notifyEmail` | `notify-email` | The `email` sender for `notify`: a text design as an email through the install's own mail service (`@xeplr/utils`), `to` and `subject` with `{{values}}`. |
 | `notifyApi` | `notify-api` | The `api` sender for `notify`: hands the call on to another system's API through a saved API connection — the call as received, the design's words, or both. No design needed for the first. |
 | `notifyAction` | `notify-action` | The `action` sender for `notify`: hands the **whole call** to an action the app registered for calls (`event: 'call'`), which decides what to do with it — save it to a database, anything. The line names only the action (`actionName`); `callActions()` lists those offered. |
+| `notifyDatabase` | `notify-database` | The `database` sender for `notify`: one call → one row in a table of a saved database connection (PostgreSQL, MySQL, SQL Server). Each call adds a row, or updates the row with the same key (adding one when there is none); `columns: [{ column, from }]` says which value of the call goes where (`$received` = the time it came). |
 | `pushSend` | `push-send` | A push notification on people's phones and computers, even with the app closed, by `emails` and/or `userIds`: `title` (required), `body`, `url` (a page of the app a tap opens), `tag`. Returns `{ devices, sent, removed, failed }`. Through [`@xeplr/push`](https://www.npmjs.com/package/@xeplr/push), which the host sets up. |
 | `emailRead` | `email-read` | List messages, newest first, with `unread_only`, `limit` (1–1000, default 50), `since`, `from_equals`, `from_contains`, `subject_contains`, `body: 'full' \| 'text' \| 'none'`, optional NDJSON spooling. |
 | `emailMove` | `email-move` | Move a message (`messageId`, `folder`) to `toFolder`. |
@@ -542,6 +543,7 @@ register(builtins.notifySlack);          // the `slack` sender
 register(builtins.notifyEmail);          // the `email` sender
 register(builtins.notifyApi);            // the `api` sender
 register(builtins.notifyAction);         // the `action` sender
+register(builtins.notifyDatabase);       // the `database` sender
 
 { name: 'notify', input: {
   data: '{trigger.body}',
@@ -592,6 +594,23 @@ register(builtins.notifyAction);         // the `action` sender
   fails the line naming the status and the start of the answer (`HTTP_422`).
   The line's output says `channel` (`POST /v1/orders/A%2F42/events`) and
   `status`.
+- **The `database` sender** writes the call as one row in a table of a
+  saved database connection (`connectionInfoId` → the login and `dbType`;
+  the database is the connection's own). `table` (`dbo.x` for a schema),
+  `each`: `add` (default, a row per call) or `update` (the row whose `key`
+  column holds the call's value is updated; none → one is added), `columns:
+  [{ column, from }]` — `from` a path in the call (`current_status`,
+  `scans.0.where`; a list or object is written as JSON) or `$received` (the
+  time the call came); a value not in the call is written as null. **The
+  table must exist**: its own columns and types decide how each value is
+  written (a date as a date), and only the columns listed are written —
+  nothing of ours is added to it. Each statement takes the run's stop switch
+  and a 15 s limit, both reaching the database; never tried again. The line's
+  `output`: `{ action: 'added' | 'updated', table, rows }`. Refusals:
+  `DB_NO_CONNECTION`, `DB_NO_TABLE` (none chosen, or not in the database),
+  `DB_NO_COLUMN` (names it), `DB_NO_COLUMNS`, `DB_EACH_INVALID`, `DB_NO_KEY`,
+  `DB_KEY_BLANK` (the key's value was blank in this call). `rowOf`,
+  `mappingOf` and `checkLine` are exported for an app's "try it".
 - **The `action` sender** hands the whole call to an action of the app's
   own, registered for calls, and that action decides what to do — which
   database, which table, add or update. The line says only `actionName`.
