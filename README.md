@@ -95,6 +95,7 @@ var moved = await actions.runAction(actions.builtins.dbMove, {
 | `inputSchema` | `[{ name, type, required, default, description, order, ... }]`, validated by `@xeplr/schema-handler` `applySchema`. Built-ins also use `group`, `showWhen`, `system`, `options`, `optionsFrom`, `dependsOn`, `label`, `hidden` (left out of a form unless a value is already set), `suggestFrom` / `suggestWith` (a host option source that suggests values, asked with the named sibling inputs; `db-procedure`'s parameters ask `procedureParams` with the connection, database and procedure) and `stepsOf` (an action name: offer the steps of that action in the same workflow, as `{steps.<key>.output}` — `http-request`'s `signInWith` names `get-access-token`) `noneLabel` (what a dropdown's empty choice says: `email-send`'s "Write it here"), `multiline` (a long text, shown as a box of several lines: an email's `html` and `text`, a push's `body`, the SQL of `db-fetch` and `db-move`, Shopify's query) and `control` (`'parameters'`: `[{ name, value }]` shown as rows, a value fixed or bound to the run's window: `{window.from}` / `{window.to}`, see `@xeplr/jobs`; `'columns'`: a file's columns ticked, named and typed over the rows' own), `allowNew` (a list that also takes a name not in it: `db-push`'s table, `'a new table'`), `columnsOf` (a field holding column names, or columns, of the rows another field holds: `db-push`'s key columns, `export-table`'s columns — ticked from those rows, never typed) `takesRows` (a rows field that starts as the rows coming in) and `choices` (a list field's known values, ticked in a form — never `options`, which a whole list could not match: Meta's measures and splits) — hints for a form. The service readers' target table is picked from the target database (`optionsFrom: 'tables'`, `allowNew`) and their write mode has labels; validation treats every field the same. |
 | `outputSchema` | Optional documentation of the return value. |
 | `preview({ input, system })` | Optional. Resolves to `{ output, rows? }`: what `execute` would return, read **without a side effect** — at most `PREVIEW_ROWS` rows or items, never a write, a send, a move or a delete. Only for an action that can read safely. |
+| `readOnly` | Optional, `true` or `false` (default `false`). `true` says the action only reads: never a write, a send, a move or a delete. Kept by `register()` and shown by `list()`. A caller that must change nothing runs only actions that say so: Ask's answers (`@xeplr-bi/ask-engine`) refuse any other. Anything but a boolean is refused at `register()`. |
 | `example` | Optional. For an action that writes or sends: its output with example values, so a designer can show the shape without running it. |
 | `requires` | Module names checked with `require.resolve` at `register()`. |
 | `execute({ input, system, metaStore })` | Returns (or resolves to) the output. |
@@ -157,6 +158,8 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `notifyEmail` | `notify-email` | The `email` sender for `notify`: a text design as an email through the install's own mail service (`@xeplr/utils`), `to` and `subject` with `{{values}}`. |
 | `notifyApi` | `notify-api` | The `api` sender for `notify`: hands the call on to another system's API through a saved API connection — the call as received, the design's words, or both. No design needed for the first. |
 | `notifyWhatsapp` | `notify-whatsapp` | The `whatsapp` sender for `notify`: a WhatsApp message from the business number of a saved WhatsApp connection (Meta's Cloud API) — an approved template with `{{values}}`, or a text design's words within 24 hours of the person writing. No design needed for a template. |
+| `notifyAction` | `notify-action` | The `action` sender for `notify`: hands the **whole call** to an action the app registered for calls (`event: 'call'`), which decides what to do with it — save it to a database, anything. The line names only the action (`actionName`); `callActions()` lists those offered. |
+| `notifyDatabase` | `notify-database` | The `database` sender for `notify`: one call → one row in a table of a saved database connection (PostgreSQL, MySQL, SQL Server). Each call adds a row, or updates the row with the same key (adding one when there is none); `columns: [{ column, from }]` says which value of the call goes where (`$received` = the time it came). |
 | `pushSend` | `push-send` | A push notification on people's phones and computers, even with the app closed, by `emails` and/or `userIds`: `title` (required), `body`, `url` (a page of the app a tap opens), `tag`. Returns `{ devices, sent, removed, failed }`. Through [`@xeplr/push`](https://www.npmjs.com/package/@xeplr/push), which the host sets up. |
 | `emailRead` | `email-read` | List messages, newest first, with `unread_only`, `limit` (1–1000, default 50), `since`, `from_equals`, `from_contains`, `subject_contains`, `body: 'full' \| 'text' \| 'none'`, optional NDJSON spooling. |
 | `emailMove` | `email-move` | Move a message (`messageId`, `folder`) to `toFolder`. |
@@ -165,7 +168,10 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `emailDownloadAttachments` | `email-download-attachments` | Save attachments, optionally filtered by `extension` / `filenameContains`, named by `fileName` (see [Saving files](#saving-files-names-and-a-name-already-taken)). `{ count, saved[], path, skipped, existing[] }`. |
 | `fileList` | `file-list` | The files in a folder, optionally matching `pattern` (`*.csv`, `Bank-2026-??.pdf`), sorted by name or date. `{ files[{ name, path, size, modifiedAt }], count }`. "Is it there?" is the exact name and `count`. See [Where files are](#where-files-are-one-data-root-a-folder-per-tenant). |
 | `s3Upload` | `s3-upload` | One file to an S3 bucket (or an S3-compatible `endpoint`), in parts, with a SHA-256 checksum. Only writes. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
+| `s3UploadLink` | `s3-upload-link` | A link that PUTs one file straight into an S3 bucket — for a workflow to email or hand on. Signed for its key, type and (when given) exact size; a day by default, 7 days at most. See [Signed S3 links](#signed-s3-links-straight-to-and-from-the-bucket). |
+| `s3DownloadLink` | `s3-download-link` | A link that downloads one file from an S3 bucket, saved under `fileName`. See [Signed S3 links](#signed-s3-links-straight-to-and-from-the-bucket). |
 | `driveUpload` | `drive-upload` | One file to a folder of a Google Workspace shared drive, signed in with a service account key; resumable, in 8 MB pieces, a failed piece resumed where Google got to. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
+| `driveUploadLink` | `drive-upload-link` | An address that PUTs one file straight into a Google Drive folder — a browser's recording, a partner's export — with either kind of Drive connection; the bytes never pass through the server. The Drive twin of `s3-upload-link`. See [drive-upload-link](#drive-upload-link-straight-into-a-drive-folder). |
 | `videoCompress` | `video-compress` | A video in the tenant's folder made smaller before it is stored (S3, Drive): H.264 MP4 (or VP9 WebM) at a set quality with a bitrate ceiling, never bigger than the source. Needs ffmpeg. See [video-compress](#video-compress-a-recording-made-smaller-before-it-is-stored). |
 | `folderArchive` | `folder-archive` | A folder of the tenant's own data folder to one `.tar.gz` (`tar`, no shell); its `backups/` and `tmp/` always left out. See [Backups](#backups-db-dump-folder-archive-and-s3-upload). |
 | `fileRead` | `file-read` | A CSV, text, Excel, JSON or NDJSON file as rows (format from the extension). `{ rows, count, columns, truncated }`, at most `maxRows` (50,000). |
@@ -349,7 +355,56 @@ await runAction({ name: 's3-upload', input: {
 - **`checkFolder(connection)`** (exported on the action) signs in and opens the folder without writing: a host's connection type calls it from its **Test** button. It says whether the folder is in a shared drive and may take files.
 - No peers: Node's `fetch` and `crypto`.
 
+### drive-upload-link: straight into a Drive folder
+
+The server opens Google's resumable upload with the saved connection's sign-in and hands out only its address; the file goes from the browser (or whoever holds the address) to Drive and never through the server.
+
+| input | |
+|---|---|
+| `connection` | Either Drive connection: `{ key, folder }` (a service account and a shared-drive folder, as `drive-upload`) or `{ clientId, clientSecret, refreshToken, folder?, folderName? }` (Sign in with Google, as `drive-personal-upload`). Told apart by what it holds. |
+| `name` | The file's name in Drive. Required. Slashes become `_`. |
+| `contentType` | What the sender sends. Default `application/octet-stream`. |
+| `origin` | The address of the page that will send it, e.g. `https://app.example.com`. **Needed when a browser sends**: Google answers that page's CORS only for a session opened with it. Without it the file still arrives, but the browser cannot read Google's answer and believes it failed. |
+| `bytes` | Only a file of exactly this size is taken. Default: any size. |
+
+→ `{ name, folder, method: 'PUT', url, headers, bytes, expiresAt }` — send the file with `fetch(url, { method, headers, body })`; Google answers `200` with the file's `id`, `name` and `webViewLink`.
+
+- **The address is the permission, for one file only.** It cannot list, read or delete anything in the Drive. Google keeps it **a week** (its rule; it cannot be made shorter). Once the file is complete, the same address only answers with that file and changes nothing.
+- **The folder, the sign-in and every refusal are the upload's own**: the link is opened by `drive-upload`'s / `drive-personal-upload`'s exported `openSession(connection, { name, contentType, bytes, origin })`, which their own uploads use too.
+- **After the upload:** `fileNamed(connection, name)` (exported on the action) finds the newest file of that name in the connection's folder → `{ id, name, bytes, webViewLink }` or `null`, so the server records what Google has, not what the browser says. (`findFile` on either Drive action, the same.)
+- No peers: Node's `fetch`.
+
 `test/backup/` checks all four (`drive-upload` against a Google stand-in: the signed sign-in, pieces, a failed piece resumed, every refusal): `folder-archive` with a real `tar` (patterns left out, `backups/` and `tmp/` never in it, outside paths and links refused); the dump programs with a stand-in on `PATH` (arguments, password only in the environment, a failure leaving no file), a real `pg_dump` restored with `pg_restore --list` when Postgres is here, and the upload against an S3 stand-in (one PUT, then parts, a SHA-256 checksum, never a read).
+
+## Signed S3 links: straight to and from the bucket
+
+The server signs; the file goes from the browser (or whoever holds the link) to the bucket and never through the server. `require('@xeplr/actions').s3` (`lib/s3/presign.js`):
+
+```js
+var s3 = require('@xeplr/actions').s3;
+// The browser says what it will send; the HOST decides where it may go.
+var up = await s3.start(connection, { name: file.name, folder: companyId, bytes: file.size, contentType: file.type }, { maxBytes: 2 * 1024 ** 3 });
+// → { ticket, key, bytes, multipart, partSize, parts, links: [{ partNumber, method: 'PUT', url, headers, bytes }], linksExpireAt, expiresAt }
+await s3.links(connection, up.ticket, [101, 102]);          // more / fresh part links (100 a call)
+await s3.finish(connection, up.ticket, [{ partNumber, etag }], { check: true });   // → { bucket, key, bytes, etag, versionId }
+await s3.cancel(connection, up.ticket);                     // a big upload stopped, its parts dropped
+await s3.uploadLink(connection, { name: 'prices.csv', contentType: 'text/csv' }, { expiresIn: 86400 });
+await s3.downloadLink(connection, { key: up.key, fileName: 'Sales.xlsx' });
+```
+
+- **Small or big.** Up to 64 MB (`singleUpTo`) one PUT; above, a multipart upload in 16 MB parts (`partSize`, 5 MB–5 GB), grown in whole MB when 10,000 parts would not hold the file; 5 TiB at most. Parts go in any order, several at once.
+- **Signed for size and type.** Every link signs `Content-Length` (and the single PUT `Content-Type`), so S3 refuses a body of any other size or type: a ticket for 10 MB cannot carry 5 GB, and `maxBytes` holds. The SDK's default checksum of an empty body is turned off for links (`lib/s3/client.js`), or every real file would be refused.
+- **The ticket** carries the upload's facts (bucket, key, upload id, size, part size, type, expiry), signed with a key made from the connection's secret (or `ticketSecret`), so `links`/`finish`/`cancel` need no table and the browser cannot point them at another key, size or upload (`BAD_TICKET`). A ticket lasts 24 hours (`ticketSeconds`), a link 15 minutes (`linkSeconds`); both at most 7 days, SigV4's ceiling (`BAD_EXPIRY`). `cancel` works after a ticket expires.
+- **Keys stay in the connection's folder.** `name` is made safe (`fileNames.safeName`: no `/`, no `..`), `folder` part by part; a whole `key` must be inside `prefix` (`KEY_OUTSIDE_PREFIX`) and plain (`BAD_KEY`).
+- **`finish` of a small file** has nothing to complete and trusts the caller, unless `{ check: true }` — then a HEAD must find the object at its size (`NOT_UPLOADED`; the key then needs `s3:GetObject`).
+- **The bucket's CORS** must let the app's origin PUT and must expose `ETag` (each part's ETag is needed to finish):
+
+  ```json
+  [{ "AllowedOrigins": ["https://bi.example.com"], "AllowedMethods": ["PUT", "GET"], "AllowedHeaders": ["content-type"], "ExposeHeaders": ["ETag"], "MaxAgeSeconds": 3600 }]
+  ```
+- **The key's permissions:** `s3:PutObject` and `s3:AbortMultipartUpload` on the prefix (as `s3-upload`), plus `s3:GetObject` for download links or `check`.
+- **A link is a permission.** Whoever holds it may write (or read) that one key until it expires; a workflow's step output keeps it in the run's record. Give the shortest life that works.
+- Peers, optional: `@aws-sdk/client-s3` and `@aws-sdk/s3-request-presigner` (`^3`). Missing → the step says to install them. Codes: `NO_BUCKET`, `NO_REGION`, `NO_NAME`, `BAD_KEY`, `KEY_OUTSIDE_PREFIX`, `BAD_SIZE`, `BAD_PART_SIZE`, `BAD_CONTENT_TYPE`, `BAD_EXPIRY`, `TOO_BIG`, `BAD_PARTS`, `BAD_TICKET`, `TICKET_EXPIRED`, `NO_TICKET_SECRET`, `NOT_UPLOADED`, `MISSING_DEPENDENCY`.
 
 ## video-compress: a recording made smaller before it is stored
 
@@ -490,6 +545,8 @@ register(builtins.notifySlack);          // the `slack` sender
 register(builtins.notifyEmail);          // the `email` sender
 register(builtins.notifyApi);            // the `api` sender
 register(builtins.notifyWhatsapp);       // the `whatsapp` sender
+register(builtins.notifyAction);         // the `action` sender
+register(builtins.notifyDatabase);       // the `database` sender
 
 { name: 'notify', input: {
   data: '{trigger.body}',
@@ -565,6 +622,48 @@ register(builtins.notifyWhatsapp);       // the `whatsapp` sender
   `WHATSAPP_WINDOW_CLOSED` (131047: send a template), `WHATSAPP_TEMPLATE`
   (132000/132001/132012), `WHATSAPP_UNDELIVERABLE` (131026),
   `WHATSAPP_SLOW_DOWN`, `WHATSAPP_REFUSED`.
+- **The `database` sender** writes the call as one row in a table of a
+  saved database connection (`connectionInfoId` → the login and `dbType`;
+  the database is the connection's own). `table` (`dbo.x` for a schema),
+  `each`: `add` (default, a row per call) or `update` (the row whose `key`
+  column holds the call's value is updated; none → one is added), `columns:
+  [{ column, from }]` — `from` a path in the call (`current_status`,
+  `scans.0.where`; a list or object is written as JSON) or `$received` (the
+  time the call came); a value not in the call is written as null. **The
+  table must exist**: its own columns and types decide how each value is
+  written (a date as a date), and only the columns listed are written —
+  nothing of ours is added to it. Each statement takes the run's stop switch
+  and a 15 s limit, both reaching the database; never tried again. The line's
+  `output`: `{ action: 'added' | 'updated', table, rows }`. Refusals:
+  `DB_NO_CONNECTION`, `DB_NO_TABLE` (none chosen, or not in the database),
+  `DB_NO_COLUMN` (names it), `DB_NO_COLUMNS`, `DB_EACH_INVALID`, `DB_NO_KEY`,
+  `DB_KEY_BLANK` (the key's value was blank in this call). `rowOf`,
+  `mappingOf` and `checkLine` are exported for an app's "try it", and for
+  its form `tablesOf({ dbType, connection }, { signal })` (the tables, ours
+  like `__xeplr_files` left out; SQL Server's `dbo` ones by name alone) and
+  `columnsIn(target, table, { signal })` (`[{ name, type }]` in order, `[]`
+  for no such table) — each read stops in the database when `signal` does.
+- **The `action` sender** hands the whole call to an action of the app's
+  own, registered for calls, and that action decides what to do — which
+  database, which table, add or update. The line says only `actionName`.
+  An action for calls is registered with `event: 'call'` (and a `label`, what
+  a person picks) and is called as `execute({ data, line, signal, log })` —
+  `data` is the call exactly as it came; pass `signal` on to every query.
+  What it returns is kept on the line as `output`; what it throws fails the
+  line (its `code` kept), the other lines still run. `callActions()` →
+  `[{ name, label, description }]` for the line's dropdown; a step or a
+  screen function is never offered or run (`ACTION_NOT_FOUND`), and no action
+  chosen is `ACTION_NOT_CHOSEN`.
+
+  ```js
+  register({
+    name: 'save-shipment-event', label: 'Save shipment updates', event: 'call',
+    execute: async function({ data, signal }) {
+      await knex('shipment_events').insert({ awb: data.awb, status: data.current_status }).timeout(10000);
+      return { saved: 1 };
+    }
+  });
+  ```
 - **A design is optional** only for a sender registered with
   `designOptional: true` (today `api` and `whatsapp`); the step then hands it
   `message: null`.

@@ -36,6 +36,9 @@ module.exports = {
   //   senders() → [{ name, label, kinds, inputSchema }] (a line's "Send with")
   registerSender: require('./lib/notify').registerSender,
   senders:        require('./lib/notify').senders,
+  //   callActions() → [{ name, label, description }]: actions registered with
+  //   event 'call' (whole call in, they decide) — a "Run an action" line's dropdown
+  callActions:    require('./lib/notify').callActions,
 
   // Errors
   ActionNotRegisteredError:     errors.ActionNotRegisteredError,
@@ -51,6 +54,11 @@ module.exports = {
   // Source kinds for the move action: kinds(), readerFor(kind) (its inputs
   // and read), sample(kind, input, system, n). See lib/move/readers.js.
   sources:       require('./lib/move/readers'),
+
+  // Signed S3 links — a browser sends a file straight to a bucket, the server
+  // only signs: start / links / finish / cancel, uploadLink, downloadLink,
+  // plan, keyFor. See lib/s3/presign.js and README "Signed S3 links".
+  s3:            require('./lib/s3/presign'),
 
   // Primitives (used internally by actions and exposed for consumers writing
   // their own — e.g. a UI wizard showing inferred columns from a CSV sample
