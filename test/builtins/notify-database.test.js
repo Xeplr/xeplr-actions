@@ -71,6 +71,23 @@ KINDS.forEach(function(k) {
     assert.ok(!JSON.stringify(r.output).includes(String(conn.password || 'no-password-set')), 'no login in what the run keeps');
   });
 
+  test(k.kind + ': a form\'s choices: the connection\'s tables, then a table\'s columns in order', async function() {
+    var target = { dbType: k.dbType, connection: conn };
+    var tables = await sender.tablesOf(target);
+    var listed = k.table.replace(/^dbo\./, '');   // SQL Server names its default schema's tables alone
+    assert.ok(tables.indexOf(listed) !== -1, listed + ' among ' + tables.join(', '));
+    assert.ok(!tables.some(function(t) { return /^__xeplr/.test(t); }), 'our own bookkeeping tables are not offered');
+    var cols = await sender.columnsIn(target, k.table);
+    assert.deepEqual(cols.map(function(c) { return c.name; }), ['id', 'awb', 'status', 'event_at', 'city', 'weight', 'tags', 'received_at']);
+    assert.ok(cols.every(function(c) { return typeof c.type === 'string' && c.type; }), 'each with its type');
+    assert.deepEqual(await sender.columnsIn(target, 'nobody_here'), [], 'no such table: none');
+    var stopped = new AbortController();
+    stopped.abort();
+    await assert.rejects(sender.tablesOf(target, { signal: stopped.signal }), { code: 'QUERY_STOPPED' }, 'a person already gone: nothing asked');
+    await assert.rejects(sender.columnsIn(target, k.table, { signal: stopped.signal }), { code: 'QUERY_STOPPED' });
+    await assert.rejects(sender.tablesOf({ dbType: k.dbType }), { code: 'DB_NO_CONNECTION' });
+  });
+
   test(k.kind + ': update by key: the same awb updates its row; a new one is added', async function() {
     var line = { sender: 'database', connectionInfoId: 'shipping-db', table: k.table, each: 'update', key: 'AWB', columns: [{ column: 'awb', from: 'awb' }, { column: 'status', from: 'current_status' }] };
     var r = await run([line], { awb: 'AWB-77', current_status: 'RTO' });

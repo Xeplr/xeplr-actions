@@ -610,7 +610,11 @@ register(builtins.notifyDatabase);       // the `database` sender
   `DB_NO_CONNECTION`, `DB_NO_TABLE` (none chosen, or not in the database),
   `DB_NO_COLUMN` (names it), `DB_NO_COLUMNS`, `DB_EACH_INVALID`, `DB_NO_KEY`,
   `DB_KEY_BLANK` (the key's value was blank in this call). `rowOf`,
-  `mappingOf` and `checkLine` are exported for an app's "try it".
+  `mappingOf` and `checkLine` are exported for an app's "try it", and for
+  its form `tablesOf({ dbType, connection }, { signal })` (the tables, ours
+  like `__xeplr_files` left out; SQL Server's `dbo` ones by name alone) and
+  `columnsIn(target, table, { signal })` (`[{ name, type }]` in order, `[]`
+  for no such table) — each read stops in the database when `signal` does.
 - **The `action` sender** hands the whole call to an action of the app's
   own, registered for calls, and that action decides what to do — which
   database, which table, add or update. The line says only `actionName`.
