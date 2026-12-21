@@ -629,11 +629,16 @@ register(builtins.notifyDatabase);       // the `database` sender
   column holds the call's value is updated; none → one is added), `columns:
   [{ column, from }]` — `from` a path in the call (`current_status`,
   `scans.0.where`; a list or object is written as JSON), `$received` (the
-  time the call came) or `$newId` (a new unique id, a UUID, for a text key
-  the table does not make itself — e.g. an id an app's own code usually
-  makes; written only when the row is ADDED, never on an update, refused on
-  a number column (give it an identity instead) and as the update key); a
-  value not in the call is written as null. **The
+  time the call came) or `$newId` (a new unique id for a text key the table
+  does not make itself — e.g. an id an app's own code usually makes. It is
+  `@xeplr/utils` `generateId()`, 24 characters, so it fits a Prisma-made
+  `varchar(25)` id; before 2.26 it was a 36-character UUID, which such a
+  column refused. Written only when the row is ADDED, never on an update;
+  refused on a number column (give it an identity instead), on a column
+  shorter than 24 (`DB_NEW_ID_SHORT`) and as the update key); a value not in
+  the call is written as null. A value longer than its column is refused
+  before writing, naming the column (`DB_TOO_LONG`) — the database itself
+  only says "value too long for type character varying(25)". **The
   table must exist**: its own columns and types decide how each value is
   written (a date as a date), and only the columns listed are written —
   nothing of ours is added to it. Each statement takes the run's stop switch
