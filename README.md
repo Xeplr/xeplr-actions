@@ -648,7 +648,13 @@ register(builtins.notifyDatabase);       // the `database` sender
   column refused. Written only when the row is ADDED, never on an update;
   refused on a number column (give it an identity instead), on a column
   shorter than 24 (`DB_NEW_ID_SHORT`) and as the update key); a value not in
-  the call is written as null. A value longer than its column is refused
+  the call is written as null. **Words instead of one value** (2.28):
+  `{ column, value }` — words that may hold `{{values}}`, as a design's:
+  `{{first_name}} {{last_name}}` (joined), `CheckOutDrop` (fixed),
+  `cust-{{$newId}}`, `{{mtId1}}`. One `{{value}}` alone is that value as it is
+  (a number stays a number); words around it make text, a value not in the
+  call read as nothing; nothing at all is null. A new id in the words counts
+  as one (only on adding, never the update key). A value longer than its column is refused
   before writing, naming the column (`DB_TOO_LONG`) — the database itself
   only says "value too long for type character varying(25)". **The
   table must exist**: its own columns and types decide how each value is
