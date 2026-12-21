@@ -122,6 +122,26 @@ test('one call, three actions: an email, the call handed on as received, and the
   assert.ok(!JSON.stringify(r.output).includes('right'), 'no token in what the run keeps');
 });
 
+test('the ids the call\'s address carried (mtId1–mtId4) sit beside its values: designs, only-when, a path; the call itself is posted as received', async function() {
+  var FOR = { kind: 'xeplr-text', version: 1, id: 't2', name: 'For a store', text: '{{mtId1}} / {{mtId2}}: order {{order_id}}' };
+  var mt = { mtId1: 'acme', mtId2: 'store-7', mtId3: '', other: 'ignored', mtId4: { no: 'objects' } };
+  var r = await run({ data: Object.assign({}, DATA, { mtId2: 'from the body' }), mt: mt, lines: [
+    { label: 'Mail', design: FOR, sender: 'email', to: 'ops@example.com', subject: 'For {{mtId1}}' },
+    { label: 'Hand on', sender: 'api', connectionInfoId: 'orders-api', path: '/stores/{{mtId2}}/events' },
+    { label: 'Only store-7', design: FOR, sender: 'api', connectionInfoId: 'orders-api', path: '/seven', send: 'message', when: [{ field: 'mtId2', op: 'eq', value: 'store-7' }] },
+    { label: 'Only store-8', design: FOR, sender: 'api', connectionInfoId: 'orders-api', path: '/eight', send: 'message', when: [{ field: 'mtId2', op: 'eq', value: 'store-8' }] }
+  ] });
+  assert.equal(r.status, 'success', r.error && r.error.message);
+  assert.deepEqual({ sent: r.output.sent, skipped: r.output.skipped }, { sent: 3, skipped: 1 });
+  var mail = plain(mails[0]);
+  assert.equal(header(mail, 'Subject'), 'For acme');
+  assert.match(mail, /acme \/ store-7: order A\/42/, 'the address wins over a field of the same name in the call');
+  assert.equal(calls[0].path, '/v1/stores/store-7/events');
+  assert.deepEqual(calls[0].body, Object.assign({}, DATA, { mtId2: 'from the body' }), 'posted as received: nothing of the address added');
+  assert.deepEqual([calls[1].path, calls[1].body], ['/v1/seven', { text: 'acme / store-7: order A/42' }]);
+  assert.equal(calls.length, 2);
+});
+
 test('a line that fails does not stop the others; each refusal says what is wrong', async function() {
   var r = await run({ data: DATA, lines: [
     { label: 'Bad address', design: TEXT, sender: 'email', to: 'asha@, {{customer.email}}', subject: 'Hi' },

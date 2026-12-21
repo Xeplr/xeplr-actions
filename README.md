@@ -572,10 +572,22 @@ register(builtins.notifyDatabase);       // the `database` sender
   (only-when rules, as `slack-send`'s) and the sender's own fields. A
   `connectionInfoId` in a line is resolved by the host into `connection`,
   like any step's, and never kept in the run.
+- **The ids the call's address carried** (2.27): the step's `mt`,
+  `{ mtId1, …, mtId4 }` (a hook's `{trigger.mt}`, workflow-engine 5.7), sit
+  beside the call's own values as `mtId1`…`mtId4` — in a design
+  (`{{mtId1}}`), an only-when rule, an email's `to`/`subject`, an API
+  line's `path`, a WhatsApp value, a database column (`from: 'mtId1'`). The
+  address wins over a field of the same name in the call. One app serving many
+  apps, companies or channels says in the address which one a call is for.
+  They are values, not tenancy. The api sender still posts the call **as
+  received**, nothing of the address added.
 - **Filling** is the designers' own code: `fillText` (plain words, values as
-  they are) or `fillSlack`. A sender is handed `{ message, design, data, line,
-  signal, log }` — `message` is `{ text }` for a text design — and only after
-  "only when" held, the sender exists and it posts that kind of design.
+  they are) or `fillSlack`. A sender is handed `{ message, design, data,
+  values, mt, line, signal, log }` — `message` is `{ text }` for a text
+  design, `data` the call as received, `values` the call with the address's
+  ids beside it (what to fill from), `mt` the ids alone — and only after
+  "only when" held, the sender exists and it posts that kind of design. An
+  `event: 'call'` action gets `{ data, mt, line, signal, log }`.
 - **The `slack` sender** posts a text design's words with `&`, `<` and `>`
   escaped (a value `<!channel>` pings nobody), a Slack design as `slack-send`
   does; a bot into `channel`, a webhook into its own. One copy of the posting

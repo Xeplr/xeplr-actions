@@ -39,8 +39,8 @@ KINDS.forEach(function(k) {
   async function read() {
     return (await driver.query(pool, 'SELECT awb, status, city, weight, tags, event_at, received_at FROM ' + k.table + ' ORDER BY id', [])).rows;
   }
-  async function run(lines, data) {
-    var input = await actions.resolveConnections({ data: data || CALL, lines: lines }, function(id) {
+  async function run(lines, data, mt) {
+    var input = await actions.resolveConnections({ data: data || CALL, lines: lines, mt: mt }, function(id) {
       return id === 'shipping-db' ? { dbType: k.dbType, connection: conn } : null;
     }, 'Step notify');
     return actions.runAction({ name: 'notify', input: input, system: {} });
@@ -69,6 +69,15 @@ KINDS.forEach(function(k) {
     assert.equal(utc(rows[0].event_at).toISOString(), '2026-12-20T10:00:00.000Z', 'a date written as a date');
     assert.ok(Math.abs(utc(rows[0].received_at).getTime() - Date.now()) < 120000, 'the time the call came');
     assert.ok(!JSON.stringify(r.output).includes(String(conn.password || 'no-password-set')), 'no login in what the run keeps');
+  });
+
+  test(k.kind + ': a column takes an id the call\'s address carried (mtId1)', async function() {
+    var before = (await read()).length;
+    var r = await run([{ label: 'Keep', sender: 'database', connectionInfoId: 'shipping-db', table: k.table, columns: [{ column: 'awb', from: 'awb' }, { column: 'city', from: 'mtId1' }] }], CALL, { mtId1: 'acme' });
+    assert.equal(r.status, 'success', r.error && r.error.message);
+    var rows = await read();
+    assert.deepEqual([rows.length, rows[rows.length - 1].city], [before + 1, 'acme']);
+    await driver.query(pool, 'DELETE FROM ' + k.table + " WHERE city = 'acme'", []);
   });
 
   test(k.kind + ': a form\'s choices: the connection\'s tables, then a table\'s columns in order', async function() {
