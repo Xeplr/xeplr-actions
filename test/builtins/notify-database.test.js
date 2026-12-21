@@ -97,6 +97,41 @@ KINDS.forEach(function(k) {
     await driver.query(pool, 'DELETE FROM ' + k.table + " WHERE awb = 'CheckOutDrop'", []);
   });
 
+  test(k.kind + ': a row for each item of a list, in one statement; a named new id the same across a call\'s lines', async function() {
+    var before = (await read()).length;
+    var order = { order_id: 'ORD-1', lines: [{ sku: 'A-1', qty: 2 }, { sku: 'B-2', qty: 1 }] };
+    var orderLine = { label: 'Order', sender: 'database', connectionInfoId: 'shipping-db', table: k.table, columns: [{ column: 'awb', value: '{{$newId.order}}' }, { column: 'status', value: 'order {{order_id}}' }] };
+    var itemsLine = { label: 'Items', sender: 'database', connectionInfoId: 'shipping-db', table: k.table, items: 'lines', columns: [
+      { column: 'awb', value: '{{$newId.order}}' }, { column: 'status', value: '{{$newId}}' }, { column: 'city', value: '{{item.sku}}' }, { column: 'weight', value: '{{item.qty}}' }
+    ] };
+    var r = await run([orderLine, itemsLine], order);
+    assert.equal(r.status, 'success', r.error && r.error.message);
+    assert.deepEqual([r.output.lines[1].channel, r.output.lines[1].output.rows], [k.table + ' (2 added)', 2]);
+    var rows = (await read()).slice(before);
+    assert.equal(rows.length, 3);
+    assert.match(rows[0].awb, /^[0-9a-f]{24}$/);
+    assert.deepEqual(rows.map(function(x) { return x.awb; }), [rows[0].awb, rows[0].awb, rows[0].awb], 'the order\'s id on every item');
+    assert.deepEqual(rows.slice(1).map(function(x) { return [x.city, Number(x.weight)]; }), [['A-1', 2], ['B-2', 1]]);
+    assert.notEqual(rows[1].status, rows[2].status, 'a plain new id is new in each row');
+    var again = await run([orderLine], order);
+    assert.notEqual((await read()).pop().awb, rows[0].awb, 'the next call, a new named id');
+
+    // Whole or nothing: one item the column cannot hold → no row of the list.
+    var count = (await read()).length;
+    r = await run([itemsLine], { lines: [{ sku: 'C-3', qty: 1 }, { sku: 'D-4', qty: 123456789 }] });
+    assert.equal(r.status, 'failed');
+    assert.equal((await read()).length, count, 'no item written');
+    // No list: nothing written, said so. Not a list, or update: refused.
+    r = await run([itemsLine], { order_id: 'ORD-2' });
+    assert.deepEqual([r.status, r.output.lines[0].channel, r.output.lines[0].output.rows], ['success', k.table + ' (no items in lines)', 0]);
+    r = await run([itemsLine], { lines: 'A-1' });
+    assert.equal(r.output.lines[0].code, 'DB_ITEMS_NOT_LIST');
+    r = await run([Object.assign({}, itemsLine, { each: 'update', key: 'city' })], order);
+    assert.equal(r.output.lines[0].code, 'DB_ITEMS_UPDATE');
+    assert.ok(again.status === 'success');
+    await driver.query(pool, 'DELETE FROM ' + k.table + " WHERE status LIKE 'order %' OR city IN ('A-1', 'B-2')", []);
+  });
+
   test(k.kind + ': a form\'s choices: the connection\'s tables, then a table\'s columns in order', async function() {
     var target = { dbType: k.dbType, connection: conn };
     var tables = await sender.tablesOf(target);
@@ -261,6 +296,27 @@ require('node:test')('words with {{values}}: one alone keeps its type, joined as
   assert.equal(sender.wordsValue(m, '{{nope}}{{nope}}', CALL, now), null);
   assert.equal(sender.wordsValue(m, '{{customer}}', CALL, now), '{"tags":["vip"]}');
   assert.deepEqual(sender.newIdsOf(sender.mappingOf([{ column: 'id', value: 'c-{{$newId}}' }, { column: 'n', value: 'x' }])), ['id']);
+  // A named id: one per call (the shared map), made on first use.
+  var named = {};
+  var a = sender.wordsValue(m, '{{$newId.customer}}', CALL, now, named);
+  assert.equal(sender.wordsValue(m, 'c-{{$newId.customer}}', CALL, now, named), 'c-' + a);
+  assert.notEqual(sender.wordsValue(m, '{{$newId.order}}', CALL, now, named), a);
+  assert.deepEqual(Object.keys(named), ['customer', 'order']);
+  assert.match(sender.wordsValue(m, '{{$newId.customer}}', CALL, now), /^[0-9a-f]{24}$/, 'no map given: one of its own');
+  assert.deepEqual(sender.newIdsOf(sender.mappingOf([{ column: 'id', from: '$newId.customer' }, { column: 'c', value: '{{$newId.x}}' }])), ['id', 'c']);
+  assert.equal(sender.isNewId('$newId.bad name'), false);
+});
+
+require('node:test')('a row for each item: {{item.…}} beside the call, none when no list, at most 1000 rows / 2000 values', async function() {
+  var m = await import('@xeplr/ui-factory/model');
+  var map = sender.mappingOf([{ column: 'a', value: '{{awb}}' }, { column: 'b', value: '{{item}}' }]);
+  assert.deepEqual(sender.rowsOf(m, map, { awb: 'X', tags: ['p', 'q'] }, null, 'tags'), [{ a: 'X', b: 'p' }, { a: 'X', b: 'q' }]);
+  assert.deepEqual(sender.rowsOf(m, map, { awb: 'X', tags: [] }, null, 'tags'), []);
+  assert.deepEqual(sender.rowsOf(m, map, { awb: 'X' }, null, ''), [{ a: 'X', b: null }]);
+  var many = { list: new Array(1001).fill(1) };
+  assert.throws(function() { sender.rowsOf(m, map, many, null, 'list'); }, function(e) { return e.code === 'DB_ITEMS_TOO_MANY' && /at most 1000 rows of 2 columns/.test(e.message); });
+  var wide = sender.mappingOf([1, 2, 3].map(function(n) { return { column: 'c' + n, value: '{{item}}' }; }));
+  assert.throws(function() { sender.rowsOf(m, wide, { list: new Array(700).fill(1) }, null, 'list'); }, /at most 666 rows of 3 columns/);
 });
 
 require('node:test')('the row a call becomes: values by path, $received, $newId, missing = null, lists and objects as JSON', async function() {
@@ -271,5 +327,5 @@ require('node:test')('the row a call becomes: values by path, $received, $newId,
     { column: 'd', from: 'nope' }, { column: 'e', from: 'customer' }, { column: 'f', from: '' }, { column: '', from: '' }
   ]), CALL, now), { a: 'AWB-77', b: 'Pune', c: now, d: null, e: '{"tags":["vip"]}', f: null });
   var wa = actions.senders().find(function(s) { return s.name === 'database'; });
-  assert.deepEqual([wa.label, wa.designOptional, wa.inputSchema.map(function(f) { return f.name; })], ['Save to a database', true, ['connectionInfoId', 'table', 'each', 'key', 'columns']]);
+  assert.deepEqual([wa.label, wa.designOptional, wa.inputSchema.map(function(f) { return f.name; })], ['Save to a database', true, ['connectionInfoId', 'table', 'each', 'key', 'columns', 'items']]);
 });

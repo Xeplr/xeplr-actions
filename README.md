@@ -654,7 +654,18 @@ register(builtins.notifyDatabase);       // the `database` sender
   `cust-{{$newId}}`, `{{mtId1}}`. One `{{value}}` alone is that value as it is
   (a number stays a number); words around it make text, a value not in the
   call read as nothing; nothing at all is null. A new id in the words counts
-  as one (only on adding, never the update key). A value longer than its column is refused
+  as one (only on adding, never the update key).
+  **One id for the whole call** (2.29): `{{$newId.<name>}}`, e.g.
+  `{{$newId.order}}`, is made once per call and is the same in every line of
+  it — the order row's id and each item row's link to it. The next call gets a
+  new one. Like `{{$newId}}` it is written only when a row is added; meant for
+  rows the same call adds.
+  **A row for each item** (2.29): `items: 'lines'` — one row for each item of
+  that list in the call, its values as `{{item.sku}}` (`{{item}}` for a list
+  of plain values) beside the call's own (`{{order_id}}`). All the rows go in
+  ONE statement, so the list is written whole or not at all; at most 1000 rows
+  and 2000 values per call (`DB_ITEMS_TOO_MANY`). No list there → no row, said
+  so; something else there → `DB_ITEMS_NOT_LIST`; add only (`DB_ITEMS_UPDATE`). A value longer than its column is refused
   before writing, naming the column (`DB_TOO_LONG`) — the database itself
   only says "value too long for type character varying(25)". **The
   table must exist**: its own columns and types decide how each value is
