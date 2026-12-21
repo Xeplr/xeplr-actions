@@ -103,6 +103,41 @@ KINDS.forEach(function(k) {
     assert.deepEqual(rows.map(function(x) { return x.awb + ' ' + x.status; }), ['AWB-77 RTO', 'AWB-90 BOOKED', 'AWB-91 null']);
   });
 
+  test(k.kind + ': a new unique id for a text key the table does not make itself — on adding only, never on an update', async function() {
+    var people = k.kind === 'mssql' ? 'dbo.notify_db_people' : 'notify_db_people';
+    var text = k.kind === 'pg' ? 'TEXT' : k.kind === 'mysql' ? 'VARCHAR(40)' : 'NVARCHAR(40)';
+    var drop = k.kind === 'mssql' ? "IF OBJECT_ID('dbo.notify_db_people') IS NOT NULL DROP TABLE dbo.notify_db_people" : 'DROP TABLE IF EXISTS notify_db_people';
+    await driver.query(pool, drop, []);
+    await driver.query(pool, 'CREATE TABLE ' + people + ' (id ' + text + ' NOT NULL PRIMARY KEY, phone ' + text + ', name ' + text + ')', []);
+    try {
+      var line = { sender: 'database', connectionInfoId: 'shipping-db', table: people, each: 'update', key: 'phone',
+        columns: [{ column: 'id', from: '$newId' }, { column: 'phone', from: 'phone' }, { column: 'name', from: 'name' }] };
+      var r = await run([line], { phone: '+91 900', name: 'Asha' });
+      assert.equal(r.status, 'success', r.error && r.error.message);
+      assert.equal(r.output.lines[0].output.action, 'added');
+      var first = (await driver.query(pool, 'SELECT id, name FROM ' + people, [])).rows;
+      assert.equal(first.length, 1);
+      assert.match(first[0].id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/, 'a UUID');
+      r = await run([line], { phone: '+91 900', name: 'Asha K' });
+      assert.equal(r.output.lines[0].output.action, 'updated');
+      var after = (await driver.query(pool, 'SELECT id, name FROM ' + people, [])).rows;
+      assert.deepEqual([after.length, after[0].id, after[0].name], [1, first[0].id, 'Asha K'], 'the row keeps its id');
+      r = await run([Object.assign({}, line, { each: 'add' })], { phone: '+91 901', name: 'Ravi' });
+      assert.equal(r.status, 'success', r.error && r.error.message);
+      var ids = (await driver.query(pool, 'SELECT id FROM ' + people, [])).rows.map(function(x) { return x.id; });
+      assert.equal(new Set(ids).size, 2, 'each added row its own id');
+
+      r = await run([Object.assign({}, line, { key: 'id' })], { phone: '+91 902' });
+      assert.equal(r.output.lines[0].code, 'DB_KEY_NEW_ID', JSON.stringify(r.output.lines[0]));
+      assert.match(r.output.lines[0].error, /The key column "id" cannot take a new id/);
+      r = await run([{ sender: 'database', connectionInfoId: 'shipping-db', table: k.table, columns: [{ column: 'id', from: '$newId' }, { column: 'awb', from: 'awb' }] }], { awb: 'AWB-NUM' });
+      assert.equal(r.output.lines[0].code, 'DB_NEW_ID_TYPE', JSON.stringify(r.output.lines[0]));
+      assert.match(r.output.lines[0].error, /The column "id" holds numbers: a new unique id is text/);
+    } finally {
+      await driver.query(pool, drop, []);
+    }
+  });
+
   test(k.kind + ': each refusal says what is wrong, and nothing is written', async function() {
     var before = (await read()).length;
     var base = { sender: 'database', connectionInfoId: 'shipping-db', table: k.table, columns: MAP };
@@ -179,7 +214,7 @@ dbs.testWith('pg')('pg: a stopped run stops its write in the database', async fu
   }
 });
 
-require('node:test')('the row a call becomes: values by path, $received, missing = null, lists and objects as JSON', async function() {
+require('node:test')('the row a call becomes: values by path, $received, $newId, missing = null, lists and objects as JSON', async function() {
   var m = await import('@xeplr/ui-factory/model');
   var now = new Date('2026-12-20T08:00:00Z');
   assert.deepEqual(sender.rowOf(m, sender.mappingOf([
