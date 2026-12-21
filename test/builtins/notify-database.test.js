@@ -103,12 +103,14 @@ KINDS.forEach(function(k) {
     assert.deepEqual(rows.map(function(x) { return x.awb + ' ' + x.status; }), ['AWB-77 RTO', 'AWB-90 BOOKED', 'AWB-91 null']);
   });
 
-  test(k.kind + ': a new unique id for a text key the table does not make itself — on adding only, never on an update', async function() {
+  test(k.kind + ': a new unique id for a text key the table does not make itself — fits a 25-character (Prisma) id, on adding only, never on an update; too long refused by column', async function() {
     var people = k.kind === 'mssql' ? 'dbo.notify_db_people' : 'notify_db_people';
     var text = k.kind === 'pg' ? 'TEXT' : k.kind === 'mysql' ? 'VARCHAR(40)' : 'NVARCHAR(40)';
+    var idType = k.kind === 'mssql' ? 'NVARCHAR(25)' : 'VARCHAR(25)';
+    var short = k.kind === 'mssql' ? 'NVARCHAR(5)' : 'VARCHAR(5)';
     var drop = k.kind === 'mssql' ? "IF OBJECT_ID('dbo.notify_db_people') IS NOT NULL DROP TABLE dbo.notify_db_people" : 'DROP TABLE IF EXISTS notify_db_people';
     await driver.query(pool, drop, []);
-    await driver.query(pool, 'CREATE TABLE ' + people + ' (id ' + text + ' NOT NULL PRIMARY KEY, phone ' + text + ', name ' + text + ')', []);
+    await driver.query(pool, 'CREATE TABLE ' + people + ' (id ' + idType + ' NOT NULL PRIMARY KEY, phone ' + text + ', name ' + text + ', city ' + short + ')', []);
     try {
       var line = { sender: 'database', connectionInfoId: 'shipping-db', table: people, each: 'update', key: 'phone',
         columns: [{ column: 'id', from: '$newId' }, { column: 'phone', from: 'phone' }, { column: 'name', from: 'name' }] };
@@ -117,7 +119,7 @@ KINDS.forEach(function(k) {
       assert.equal(r.output.lines[0].output.action, 'added');
       var first = (await driver.query(pool, 'SELECT id, name FROM ' + people, [])).rows;
       assert.equal(first.length, 1);
-      assert.match(first[0].id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/, 'a UUID');
+      assert.match(first[0].id, /^[0-9a-f]{24}$/, '@xeplr/utils generateId: 24 characters, fits varchar(25)');
       r = await run([line], { phone: '+91 900', name: 'Asha K' });
       assert.equal(r.output.lines[0].output.action, 'updated');
       var after = (await driver.query(pool, 'SELECT id, name FROM ' + people, [])).rows;
@@ -127,6 +129,14 @@ KINDS.forEach(function(k) {
       var ids = (await driver.query(pool, 'SELECT id FROM ' + people, [])).rows.map(function(x) { return x.id; });
       assert.equal(new Set(ids).size, 2, 'each added row its own id');
 
+      r = await run([Object.assign({}, line, { columns: line.columns.concat([{ column: 'city', from: 'city' }]) })], { phone: '+91 903', name: 'Meera', city: 'Bengaluru' });
+      assert.equal(r.output.lines[0].code, 'DB_TOO_LONG', JSON.stringify(r.output.lines[0]));
+      assert.match(r.output.lines[0].error, /The value for "city" is 9 characters: the column holds at most 5/);
+      await driver.query(pool, drop, []);
+      await driver.query(pool, 'CREATE TABLE ' + people + ' (id ' + (k.kind === 'mssql' ? 'NVARCHAR(10)' : 'VARCHAR(10)') + ' NOT NULL PRIMARY KEY, phone ' + text + ', name ' + text + ')', []);
+      r = await run([line], { phone: '+91 904', name: 'Kiran' });
+      assert.equal(r.output.lines[0].code, 'DB_NEW_ID_SHORT', JSON.stringify(r.output.lines[0]));
+      assert.match(r.output.lines[0].error, /The column "id" holds at most 10 characters: a new unique id is 24/);
       r = await run([Object.assign({}, line, { key: 'id' })], { phone: '+91 902' });
       assert.equal(r.output.lines[0].code, 'DB_KEY_NEW_ID', JSON.stringify(r.output.lines[0]));
       assert.match(r.output.lines[0].error, /The key column "id" cannot take a new id/);
