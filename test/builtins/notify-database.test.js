@@ -80,6 +80,23 @@ KINDS.forEach(function(k) {
     await driver.query(pool, 'DELETE FROM ' + k.table + " WHERE city = 'acme'", []);
   });
 
+  test(k.kind + ': a column takes words with {{values}}: joined, fixed, or one value keeping its type', async function() {
+    var before = (await read()).length;
+    var r = await run([{ label: 'Keep', sender: 'database', connectionInfoId: 'shipping-db', table: k.table, columns: [
+      { column: 'awb', value: 'CheckOutDrop' },
+      { column: 'status', value: '{{current_status}} at {{scans.0.where}} for {{mtId1}} {{nope}}' },
+      { column: 'weight', value: '{{weight}}' },
+      { column: 'city', value: '' }
+    ] }], CALL, { mtId1: 'acme' });
+    assert.equal(r.status, 'success', r.error && r.error.message);
+    var rows = await read();
+    var last = rows[rows.length - 1];
+    assert.deepEqual([rows.length, last.awb, last.status, Number(last.weight), last.city], [before + 1, 'CheckOutDrop', 'DELIVERED at Pune for acme ', 1.5, null]);
+    r = await run([{ label: 'Key', sender: 'database', connectionInfoId: 'shipping-db', table: k.table, each: 'update', key: 'awb', columns: [{ column: 'awb', value: 'x-{{$newId}}' }] }]);
+    assert.equal(r.output.lines[0].code, 'DB_KEY_NEW_ID', 'a new id in the key\'s words is refused too');
+    await driver.query(pool, 'DELETE FROM ' + k.table + " WHERE awb = 'CheckOutDrop'", []);
+  });
+
   test(k.kind + ': a form\'s choices: the connection\'s tables, then a table\'s columns in order', async function() {
     var target = { dbType: k.dbType, connection: conn };
     var tables = await sender.tablesOf(target);
@@ -231,6 +248,19 @@ dbs.testWith('pg')('pg: a stopped run stops its write in the database', async fu
     await pg.query(admin, 'DROP TABLE IF EXISTS notify_db_lock', []);
     await pg.close(admin);
   }
+});
+
+require('node:test')('words with {{values}}: one alone keeps its type, joined as text, $received and $newId inside', async function() {
+  var m = await import('@xeplr/ui-factory/model');
+  var now = new Date('2026-12-20T08:00:00Z');
+  assert.equal(sender.wordsValue(m, ' {{weight}} ', CALL, now), 1.5);
+  assert.equal(sender.wordsValue(m, '{{$received}}', CALL, now), now);
+  assert.equal(sender.wordsValue(m, 'at {{$received}}', CALL, now), 'at 2026-12-20T08:00:00.000Z');
+  assert.match(sender.wordsValue(m, 'cust-{{$newId}}', CALL, now), /^cust-[0-9a-f]{24}$/);
+  assert.equal(sender.wordsValue(m, '{{nope}}', CALL, now), null);
+  assert.equal(sender.wordsValue(m, '{{nope}}{{nope}}', CALL, now), null);
+  assert.equal(sender.wordsValue(m, '{{customer}}', CALL, now), '{"tags":["vip"]}');
+  assert.deepEqual(sender.newIdsOf(sender.mappingOf([{ column: 'id', value: 'c-{{$newId}}' }, { column: 'n', value: 'x' }])), ['id']);
 });
 
 require('node:test')('the row a call becomes: values by path, $received, $newId, missing = null, lists and objects as JSON', async function() {
