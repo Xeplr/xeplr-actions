@@ -159,7 +159,7 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `notifyApi` | `notify-api` | The `api` sender for `notify`: hands the call on to another system's API through a saved API connection — the call as received, the design's words, or both. No design needed for the first. |
 | `notifyWhatsapp` | `notify-whatsapp` | The `whatsapp` sender for `notify`: a WhatsApp message from the business number of a saved WhatsApp connection (Meta's Cloud API) — an approved template with `{{values}}`, or a text design's words within 24 hours of the person writing. No design needed for a template. |
 | `notifyAction` | `notify-action` | The `action` sender for `notify`: hands the **whole call** to an action the app registered for calls (`event: 'call'`), which decides what to do with it — save it to a database, anything. The line names only the action (`actionName`); `callActions()` lists those offered. |
-| `notifyDatabase` | `notify-database` | The `database` sender for `notify`: one call → one row in a table of a saved database connection (PostgreSQL, MySQL, SQL Server). Each call adds a row, or updates the row with the same key (adding one when there is none); `columns: [{ column, from }]` says which value of the call goes where (`$received` = the time it came). |
+| `notifyDatabase` | `notify-database` | The `database` sender for `notify`: one call → one row in a table of a saved database connection (PostgreSQL, MySQL, SQL Server). Each call adds a row, or updates the row with the same key (adding one when there is none); `columns: [{ column, from }]` says which value of the call goes where (`$received` = the time it came, `$newId` = a new unique id when the row is added). |
 | `pushSend` | `push-send` | A push notification on people's phones and computers, even with the app closed, by `emails` and/or `userIds`: `title` (required), `body`, `url` (a page of the app a tap opens), `tag`. Returns `{ devices, sent, removed, failed }`. Through [`@xeplr/push`](https://www.npmjs.com/package/@xeplr/push), which the host sets up. |
 | `emailRead` | `email-read` | List messages, newest first, with `unread_only`, `limit` (1–1000, default 50), `since`, `from_equals`, `from_contains`, `subject_contains`, `body: 'full' \| 'text' \| 'none'`, optional NDJSON spooling. |
 | `emailMove` | `email-move` | Move a message (`messageId`, `folder`) to `toFolder`. |
@@ -628,8 +628,12 @@ register(builtins.notifyDatabase);       // the `database` sender
   `each`: `add` (default, a row per call) or `update` (the row whose `key`
   column holds the call's value is updated; none → one is added), `columns:
   [{ column, from }]` — `from` a path in the call (`current_status`,
-  `scans.0.where`; a list or object is written as JSON) or `$received` (the
-  time the call came); a value not in the call is written as null. **The
+  `scans.0.where`; a list or object is written as JSON), `$received` (the
+  time the call came) or `$newId` (a new unique id, a UUID, for a text key
+  the table does not make itself — e.g. an id an app's own code usually
+  makes; written only when the row is ADDED, never on an update, refused on
+  a number column (give it an identity instead) and as the update key); a
+  value not in the call is written as null. **The
   table must exist**: its own columns and types decide how each value is
   written (a date as a date), and only the columns listed are written —
   nothing of ours is added to it. Each statement takes the run's stop switch
