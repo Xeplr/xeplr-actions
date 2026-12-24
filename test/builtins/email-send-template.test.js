@@ -105,6 +105,22 @@ test('through the install\'s sender: a copy each, tracked, with one-click unsubs
   assert.deepEqual([row.mtId1, row.resumeKey, row.waitFor, row.tracked], ['acme', 'k-1', 'click', true]);
 });
 
+test('a step that waits for the reply: the workflow\'s own key is used, nobody types {resumeKey}', async function(t) {
+  if (skip) return t.skip(skip);
+  var r = await new Promise(function(resolve, reject) {
+    runWithMt({ mtId1: 'acme' }, function() {
+      actions.runAction({ name: 'email-send', input: { templateName: 'Win-back', to: ['cy@example.com'], templateVars: { firstName: 'Cy', shopLink: 'https://shop.example' } },
+        system: { resumeKey: 'wait-key-7' } }).then(resolve, reject);
+    });
+  });
+  assert.equal(r.status, 'success', r.error && r.error.message);
+  var row = await require('@xeplr/email/lib/db').model().knex()('email_sends').where({ code: r.output.copies[0].code }).first();
+  assert.deepEqual([row.resumeKey, row.waitFor], ['wait-key-7', 'click'], 'the copy carries the step\'s own key: a click wakes it');
+  var given = await run({ templateName: 'Win-back', to: ['dy@example.com'], resumeKey: 'typed-key', templateVars: { firstName: 'Dy', shopLink: 'https://shop.example' } });
+  var row2 = await require('@xeplr/email/lib/db').model().knex()('email_sends').where({ code: given.output.copies[0].code }).first();
+  assert.equal(row2.resumeKey, 'typed-key', 'one given on the step still wins');
+});
+
 test('a Table of rows past its limit: the whole list attached as a file, the scratch copy gone after', async function(t) {
   if (skip) return t.skip(skip);
   var m = await import('@xeplr/ui-factory/model');
