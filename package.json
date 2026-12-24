@@ -151,7 +151,7 @@
     "@aws-sdk/s3-request-presigner": "^3.1168.0",
     "@duckdb/node-api": "^1.5.5-r.3",
     "@xeplr/db": "^1.1.0",
-    "@xeplr/email": "^1.7.0",
+    "@xeplr/email": "^1.8.0",
     "@xeplr/ui-factory": "^1.33.0",
     "@xeplr/utils": "^2.3.0",
     "csv-parse": "^7.0.2",
