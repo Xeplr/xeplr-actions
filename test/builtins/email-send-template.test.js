@@ -13,6 +13,7 @@ var { encrypt } = require('@xeplr/utils/isomorphic/crypto');
 var { registerMTs, runWithMt } = require('@xeplr/db');
 var actions = require('../..');
 actions.register(require('../../lib/builtins/send-email'));
+actions.register(require('../../lib/builtins/email-results'));
 
 var DB = 'xeplr_actions_email_' + process.pid;
 var admin, smtp, email, skip = null;
@@ -119,6 +120,30 @@ test('a step that waits for the reply: the workflow\'s own key is used, nobody t
   var given = await run({ templateName: 'Win-back', to: ['dy@example.com'], resumeKey: 'typed-key', templateVars: { firstName: 'Dy', shopLink: 'https://shop.example' } });
   var row2 = await require('@xeplr/email/lib/db').model().knex()('email_sends').where({ code: given.output.copies[0].code }).first();
   assert.equal(row2.resumeKey, 'typed-key', 'one given on the step still wins');
+});
+
+test('a campaign: each customer\'s copy, sent in its own child run, read back from the top run by Email results', async function(t) {
+  if (skip) return t.skip(skip);
+  var inAcme = function(fn) { return new Promise(function(resolve, reject) { runWithMt({ mtId1: 'acme' }, function() { fn().then(resolve, reject); }); }); };
+  var camp = 'camp_' + Date.now().toString(36);
+  // "Go one by one": two child runs, one customer each, the same campaign run.
+  var send = function(childRun, to, who) {
+    return inAcme(function() { return actions.runAction({ name: 'email-send', input: { templateName: 'Win-back', to: [to], track: true, who: who,
+      templateVars: { firstName: who, shopLink: 'https://shop.example' } }, system: { runId: childRun, campaignRunId: camp, stepKey: 'mail1' } }); });
+  };
+  var a = await send('child_a', 'kim@example.com', 'cust1');
+  var b = await send('child_b', 'lee@example.com', 'cust2');
+  assert.equal(a.status, 'success', a.error && a.error.message);
+  assert.equal(a.output.sendKey, camp + '_mail1', 'the copy is kept under the campaign\'s run and the step');
+  assert.equal(b.output.sendKey, a.output.sendKey, '...the same for every customer, whatever child run sent it');
+  var res = await inAcme(function() { return actions.runAction({ name: 'email-results', input: { step: 'mail1' }, system: { runId: camp, campaignRunId: camp, stepKey: 'check' } }); });
+  assert.equal(res.status, 'success', res.error && res.error.message);
+  assert.deepEqual(res.output.rows.map(function(r) { return [r.who, r.email]; }), [['cust1', 'kim@example.com'], ['cust2', 'lee@example.com']], 'both customers, by who they are');
+  assert.deepEqual([res.output.count, res.output.opened, res.output.clicked, res.output.answered], [2, 0, 0, 0]);
+  var none = await inAcme(function() { return actions.runAction({ name: 'email-results', input: { step: 'mail9' }, system: { campaignRunId: camp, stepKey: 'check' } }); });
+  assert.equal(none.output.count, 0, 'a step that sent nothing: no rows');
+  var noStep = await inAcme(function() { return actions.runAction({ name: 'email-results', input: {}, system: { campaignRunId: camp } }); });
+  assert.equal(noStep.status, 'failed', 'which step must be said');
 });
 
 test('a Table of rows past its limit: the whole list attached as a file, the scratch copy gone after', async function(t) {
