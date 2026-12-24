@@ -122,6 +122,32 @@ test('a step that waits for the reply: the workflow\'s own key is used, nobody t
   assert.equal(row2.resumeKey, 'typed-key', 'one given on the step still wins');
 });
 
+test('"If it takes longer than": the step says until when it waits, and each copy expires then; refused on a step that does not wait', async function(t) {
+  if (skip) return t.skip(skip);
+  var before = Date.now();
+  var r = await new Promise(function(resolve, reject) {
+    runWithMt({ mtId1: 'acme' }, function() {
+      actions.runAction({ name: 'email-send', input: { templateName: 'Win-back', to: ['vee@example.com'], tooLongAmount: 1, tooLongUnit: 'days',
+        templateVars: { firstName: 'Vee', shopLink: 'https://shop.example/verify' } }, system: { resumeKey: 'verify-key-1' } }).then(resolve, reject);
+    });
+  });
+  assert.equal(r.status, 'success', r.error && r.error.message);
+  var at = new Date(r.output.tooLongAt).getTime();
+  assert.ok(Math.abs(at - before - 86400000) < 5000, 'one day from now: ' + r.output.tooLongAt);
+  var row = await require('@xeplr/email/lib/db').model().knex()('email_sends').where({ code: r.output.copies[0].code }).first();
+  assert.equal(new Date(row.expiresAt).getTime(), at, 'the copy expires when the wait ends');
+  var none = await new Promise(function(resolve, reject) {
+    runWithMt({ mtId1: 'acme' }, function() {
+      actions.runAction({ name: 'email-send', input: { templateName: 'Win-back', to: ['wes@example.com'], templateVars: { firstName: 'W', shopLink: 'https://shop.example' } },
+        system: { resumeKey: 'verify-key-2' } }).then(resolve, reject);
+    });
+  });
+  assert.equal(none.output.tooLongAt, undefined, 'blank: no limit');
+  var refused = await run({ templateName: 'Win-back', to: ['xi@example.com'], tooLongAmount: 2, templateVars: { firstName: 'X', shopLink: 'https://shop.example' } });
+  assert.equal(refused.status, 'failed');
+  assert.match(refused.error.message, /must wait for the reply/);
+});
+
 test('a campaign: each customer\'s copy, sent in its own child run, read back from the top run by Email results', async function(t) {
   if (skip) return t.skip(skip);
   var inAcme = function(fn) { return new Promise(function(resolve, reject) { runWithMt({ mtId1: 'acme' }, function() { fn().then(resolve, reject); }); }); };
