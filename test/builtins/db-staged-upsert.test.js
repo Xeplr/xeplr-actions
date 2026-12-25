@@ -168,6 +168,31 @@ KINDS.forEach(function(k) {
     var plain = await uploader.rollback({ driver: driver, connection: pool, targetTable: 'su_kept', movementId: 'su_k1' });
     assert.equal(plain.mainDeleted, 100, 'deleted by its stamp, as before');
   });
+
+  test(k.kind + ': a Replace the plug-in keeps is not emptied first: it sees every old row inside the move', async function(t) {
+    t.after(function() { versions.setVersioning(null); });
+    await drop('su_rep');
+    await fillSource(0, 40, 'old');
+    await runAction({ action: dbMove, system: {}, input: move('su_rep', { movementId: 'su_r1', writeMode: 'append', primaryKeys: [] }) });
+    var seen = [];
+    versions.setVersioning({
+      wants: function(ctx) { seen.push('wants:' + ctx.mode); return true; },
+      prepare: async function() {},
+      beforeMerge: async function(ctx) {
+        var old = await ctx.rows("SELECT COUNT(*) AS n FROM su_rep WHERE v = 'old'");
+        seen.push('before:' + ctx.replaceAll + ':' + Number(old[0].n));
+      },
+      afterMerge: async function() {},
+      rollback: async function() { return null; }
+    });
+    await fillSource(0, 5, 'new');
+    var out = await runAction({ action: dbMove, system: {}, input: move('su_rep', { movementId: 'su_r2', writeMode: 'replace', primaryKeys: [] }) });
+    assert.equal(out.status, 'success', out.error && out.error.message);
+    assert.equal(out.output.truncated, false, 'not emptied up front');
+    assert.deepEqual(seen.slice(-1), ['before:true:40'], seen.join(' '));
+    assert.equal(await n('SELECT COUNT(*) AS n FROM su_rep'), 5, 'replaced, in the one transaction');
+    await drop('su_rep');
+  });
 });
 
 // DuckDB: its own merge (duckdb.js mergeStaged), the plug-in on the same

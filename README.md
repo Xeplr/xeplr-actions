@@ -1135,7 +1135,7 @@ So the DuckDB driver, on every **read-write** open of a file:
 
 Upserts need no index: they are staged and match keys in the move. A read-only open changes nothing. `keepIndexes: true` turns 2 and 3 off, only for a file that is never written after its index exists; `:memory:` is exempt, having no WAL to replay. `test/duckdb-index-guard.test.js` kills a real writer process to bring the failure about, proves it still happens on the pinned DuckDB, and proves each step above prevents it.
 
-`uploader.rollback({ movementId, driver, connection, targetTable, metaStore?, queue? })` aborts the movement's queued work, deletes its rows from the target and error tables by `__xeplr_movement_id__` / `movement_id`, and records `rolled-back`. An upsert or a Replace is refused (deleting cannot bring back what they overwrote) — unless the [versions plug-in](#the-versions-plug-in-point) kept that movement, in which case it puts it back.
+`uploader.rollback({ movementId, driver, connection, targetTable, metaStore?, queue? })` aborts the movement's queued work, deletes its rows from the target and error tables by `__xeplr_movement_id__` / `movement_id`, and records `rolled-back` (the counts are added to the movement's `meta`, so the mode and run recorded at start stay — a rolled-back movement is still found by `listByRun`). An upsert or a Replace is refused (deleting cannot bring back what they overwrote) — unless the [versions plug-in](#the-versions-plug-in-point) kept that movement, in which case it puts it back.
 
 **Which run made a movement.** `upload({ run })` (db-move, move and the service readers pass `runOf(system)`: a workflow step's `runId`, else a job's `occurrenceId`) records `runKind` and `runId` in `import_meta.meta`; `makeMetaStore(...).listByRun(runId)` returns that run's movements, newest first — what rolling back a whole run has to put back, in order.
 
@@ -1155,6 +1155,7 @@ uploader.setVersioning({
 
 - `dialect` is the target driver's `versionsDialect`: `{ name, quoteIdent, placeholder(n), query(pool, sql, params), transaction(pool, fn(run, rows)) }` — Postgres, MySQL, SQL Server and DuckDB (on DuckDB, the plug-in runs on the move's own connection).
 - Because the copy happens in the same transaction as the change, a row can never change without its old version being kept, and a move that fails keeps nothing.
+- **A Replace the plug-in keeps is not emptied first.** db-move and move normally empty the target before reading a row; when `wants` says yes for a Replace into a table that already exists, they hand it to `upload()` as its staged Replace instead (`truncated: false` in the output), so `beforeMerge` sees every old row. A files Replace (`replaceFiles`) and a first load are unchanged.
 - The names it may make are reserved and hidden from table pickers: `<table>__xeplr_versions` and `__xeplr_versions_runs` (`isInternalTable`).
 
 ### Formats and file sources

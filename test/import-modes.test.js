@@ -262,6 +262,19 @@ test('a Replace is recorded as one, and its rollback is refused — the old rows
     await assert.rejects(rollback({ movementId: r.movementId, driver: postgres, connection: pool, targetTable: t, metaStore: store }),
       /replaced the table's rows .* cannot be rolled back/);
     assert.deepEqual(await skus(postgres, pool, t), ['NEW1', 'NEW2']);
+
+    // Rolled back, a movement stays found by its run: the counts are added
+    // to meta, not written over the run and mode recorded at start.
+    var a = await load(postgres, pool, t, rows('ADD', 3), { mode: 'append', metaStore: store, run: { kind: 'job', id: 'run-78' } });
+    await rollback({ movementId: a.movementId, driver: postgres, connection: pool, targetTable: t, metaStore: store });
+    var after = await store.listByRun('run-78');
+    assert.deepEqual(after.map(function(m) { return [m.id, m.status]; }), [[a.movementId, 'rolled-back']]);
+    var am = typeof after[0].meta === 'string' ? JSON.parse(after[0].meta) : after[0].meta;
+    assert.deepEqual([am.mode, am.runKind, am.mainDeleted], ['append', 'job', 3]);
+    // No row yet: the counts are its meta.
+    await store.recordEnd('never-started-78', { status: 'rolled-back', mainDeleted: 0, errorDeleted: 0 });
+    var lone = await store.getById('never-started-78');
+    assert.deepEqual(typeof lone.meta === 'string' ? JSON.parse(lone.meta) : lone.meta, { mainDeleted: 0, errorDeleted: 0 });
   } finally {
     await postgres.query(pool, 'DROP TABLE IF EXISTS ' + postgres.quoteIdent(t + '_import_errors')).catch(function() {});
     await postgres.query(pool, 'DROP TABLE IF EXISTS ' + postgres.quoteIdent(t)).catch(function() {});
