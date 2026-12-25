@@ -203,10 +203,19 @@ The db actions `db-fetch`, `db-push` and `db-procedure` accept a connection two 
 | `writeMode` | `append` (default), `replace` (TRUNCATE the target first if it exists, DELETE if TRUNCATE fails), `upsert` (**requires** `primaryKeys`). |
 | `window` | `{ column, from, to }` → `column >= from AND column < to` (a null edge is left out). `{ columns: [{ column, from }] }` → OR of `column >= from` (null `from`s left out). For a procedure: `{ from, to, fromParam, toParam }`, passed as parameters. A window with none of `column`, `columns`, `fromParam`, `toParam` is treated as no window. |
 | `where` | Raw SQL condition, ANDed with the window in parentheses, run on the source. Not parameterised. Ignored for `mode: 'procedure'`. |
+| `ordered` | Read in the order of the window's column (`ORDER BY column`) and write **one batch at a time**. Empty (default) = on for a table or query whose window has **one column and no `to`** — continuing from a value — that is neither `staged` nor a Replace; `false` = never; `true` = always (refused for a procedure or several columns). See [A stopped run, then "continue from the highest value"](#a-stopped-run-then-continue-from-the-highest-value). |
 | `replaceFrom` | `{ column }` with `staged`: the final move deletes target rows from the earliest staged value of `column` on, before inserting the staged ones — see [Staged loads](#staged-loads). |
 | `staged` | `true`: write into `<targetTable>__xeplr_staging` and move it into the target in one transaction at the end (see [Staged loads](#staged-loads)). Every target; an upsert is staged on DuckDB only. Default `false`, except that **every DuckDB upsert is staged** whatever this says. |
 | `movementId` | Correlation key. Default `system.occurrenceId`, else `mv_<id>`. |
-| `batchSize`, `concurrency` | Default 5000 and 4. |
+| `batchSize`, `concurrency` | Default 5000 and 4 (1 when `ordered`). |
+
+The read takes `system.signal`, so a stop cancels the source query in its database (an `ORDER BY` or a `GROUP BY` can keep it busy before the first row comes back); a stopped movement always ends with code `STOPPED`.
+
+#### A stopped run, then "continue from the highest value"
+
+A run that continues from a value (BI's "continue from what is loaded": `window: { column, from: <the copy's MAX> }`) writes as it goes, so a stopped run leaves what it got to. Read unordered, that is a scatter: the copy's highest value sits far above rows that never arrived, and the next run, starting from it, skips them for good — 181,000 of 200,000 rows on a test table. Read in order of the column, with one batch written at a time (several in flight could land out of order), a stopped run leaves only the oldest rows, and the next run carries on with no gap. That is the default for such a window (`ordered`); `test/builtins/db-move-ordered.test.js` stops a first load on Postgres, MySQL and SQL Server both ways.
+
+Limits: a window over several columns (`columns`) is not ordered — a row cannot be in the order of two columns at once — and still has the gap; use one column, or a staged load. Rows whose column is empty are only read by a run with no `from`. Without an index on the column, the source sorts before the first row comes back.
 
 For `mode: 'table'` the source's declared column types (`getTableSchema`) are passed to the uploader instead of inferring from values. Returns the uploader result plus `{ movementId, writeMode, truncated, window, sourceSql }`. If `system.log(message, meta)` is supplied it receives one line per step (source, target, columns, write mode, window, SQL, each failed batch with a sample row's primary key, and a summary) — identifiers and counts only, never parameter values or row contents. `system.onProgress` is forwarded to the uploader.
 
