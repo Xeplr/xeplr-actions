@@ -76,7 +76,7 @@ var moved = await actions.runAction(actions.builtins.dbMove, {
 | `ActionMissingDependencyError` | Thrown by `register()` for a missing `requires` module. |
 | `TransientError` | For an action to signal "retry me". Nothing in this package (or `@xeplr/jobs`) acts on it yet. |
 | `builtins` | The built-in action modules — see [Built-in actions](#built-in-actions). |
-| `uploader` | `{ upload, rollback, wasCommitted, inferColumns, inferColumnType, makeMetaStore }` — see [Uploader](#uploader). |
+| `uploader` | `{ upload, rollback, wasCommitted, inferColumns, inferColumnType, makeMetaStore, setVersioning, runOf }` — see [Uploader](#uploader) and [The versions plug-in point](#the-versions-plug-in-point). |
 | `inferColumns(rows)` | `[{ name, type }]` from sample rows. |
 | `streaming` | `{ spool, resume, readBatchFile, checkpoint }` — rows to rotating NDJSON batch files with ordered hooks and resumable checkpoints. |
 | `drivers.db` | `{ getDriver(type), checkDriverRequires, SUPPORTED }` — `postgres`, `mysql`, `mssql`, `mongo`, `duckdb`. |
@@ -205,7 +205,7 @@ The db actions `db-fetch`, `db-push` and `db-procedure` accept a connection two 
 | `where` | Raw SQL condition, ANDed with the window in parentheses, run on the source. Not parameterised. Ignored for `mode: 'procedure'`. |
 | `ordered` | Read in the order of the window's column (`ORDER BY column`) and write **one batch at a time**. Empty (default) = on for a table or query whose window has **one column and no `to`** — continuing from a value — that is neither `staged` nor a Replace; `false` = never; `true` = always (refused for a procedure or several columns). See [A stopped run, then "continue from the highest value"](#a-stopped-run-then-continue-from-the-highest-value). |
 | `replaceFrom` | `{ column }` with `staged`: the final move deletes target rows from the earliest staged value of `column` on, before inserting the staged ones — see [Staged loads](#staged-loads). |
-| `staged` | `true`: write into `<targetTable>__xeplr_staging` and move it into the target in one transaction at the end (see [Staged loads](#staged-loads)). Every target; an upsert is staged on DuckDB only. Default `false`, except that **every DuckDB upsert is staged** whatever this says. |
+| `staged` | `true`: write into `<targetTable>__xeplr_staging` and move it into the target in one transaction at the end (see [Staged loads](#staged-loads)). Every target, upserts included. Default `false`, except that **every DuckDB upsert is staged** whatever this says, and a load the [versions plug-in](#the-versions-plug-in-point) keeps is staged. |
 | `movementId` | Correlation key. Default `system.occurrenceId`, else `mv_<id>`. |
 | `batchSize`, `concurrency` | Default 5000 and 4 (1 when `ordered`). |
 
@@ -1026,6 +1026,7 @@ await actions.uploader.upload({
   errorTable, batchDir, keepBatchFiles, onProgress,
   signal,                 // optional AbortSignal: stop on request
   staged,                 // optional: see Staged loads
+  run,                    // optional { kind: 'workflow' | 'job', id }: which run made it, recorded on the movement (runOf(system))
   addColumns              // optional: a column the table lacks is ADDED (typed from the values) instead of refused
 })
 // → { movementId, tables: { main, errors }, columns, totalRows, totalBatches, completed, dropped, errorRows, aborted, merged, durationMs }
@@ -1070,11 +1071,12 @@ With `staged: true` a load **never writes into its target while it runs**. Batch
 - **Stopped, failed, aborted or killed before the move**: the target is untouched. The staging table is dropped (or, after a crash, by the next load's start). Undoing it costs what the load wrote, never what the target holds; there is nothing to roll back.
 - **Crash during the move**: the transaction is discarded on reopen and the target is as it was.
 - **Did it land?** `uploader.wasCommitted({ driver, connection, movementId })` reads the ledger row, written in the same transaction as the move: a row means it landed, `null` means nothing did. No scan of the target.
-- **Upsert** replaces target rows whose key is staged (`DELETE … USING` staging, then `INSERT`). Within one load the last row staged for a key wins, as under `ON CONFLICT DO UPDATE`; rows with a NULL key match nothing and are kept. **No unique index**: a staged load drops `<targetTable>_upsert_uniq` and never creates it. DuckDB's DELETE through an index that a killed load left out of step with its rows fails with "Failed to delete all rows from index", and that failure invalidates the whole database.
+- **Upsert, on Postgres, MySQL and SQL Server**: one statement upserts the staged rows through the target's unique index (`ON CONFLICT … DO UPDATE` / `ON DUPLICATE KEY UPDATE` / `MERGE`), one staged row per key (which of two rows staged for the same key wins is not defined, as between parallel batches of an unstaged upsert); rows with an empty key are all inserted. MySQL's staging table drops the copied `<targetTable>_upsert_uniq`, so a key staged twice is not refused. Rows keep their identity (an `UPDATE`, never a delete and re-insert), so other tables' foreign keys to them are safe.
+- **Upsert, on DuckDB** replaces target rows whose key is staged (`DELETE … USING` staging, then `INSERT`). Within one load the last row staged for a key wins, as under `ON CONFLICT DO UPDATE`; rows with a NULL key match nothing and are kept. **No unique index**: a staged load drops `<targetTable>_upsert_uniq` and never creates it. DuckDB's DELETE through an index that a killed load left out of step with its rows fails with "Failed to delete all rows from index", and that failure invalidates the whole database.
 - **A range** (`replaceFrom: { column }`, staged append only, no `primaryKeys`) replaces the target's rows from **the earliest staged value** of `column` on by the staged ones, in the same one transaction: *re-load the last N days*, for a table with no key or a date with no time, where reading "past the latest" would duplicate today on every run. The caller reads the source from its cutoff; the boundary is taken from what that read brought, never from a date passed in, because a cutoff computed elsewhere sits a time zone away (a `DATE` read as UTC midnight here, compared at local midnight at the source) and a day deleted but not read back is lost. Nothing staged deletes nothing. `merged.replaced` is the rows deleted.
 - **Cost** is one statement at the end. Measured with 50 lakh staged rows into 50 crore: append 0.3 s (independent of the target's size), upsert 0.4–7 s depending on how widely the replaced keys are spread.
 
-**Every database stages** — DuckDB in `duckdb.js`, Postgres, MySQL and SQL Server through one shared `drivers/db/staging.js` (staging table `LIKE` the target, with its NOT NULL and CHECK constraints): a staged append, a whole-table Replace, a range (`replaceFrom`) and changed files (`replaceFiles`, below). A **staged upsert is DuckDB's alone** (it matches keys in the move because its files keep no index); the server databases upsert through their unique index, and `upload` refuses `staged` with `primaryKeys` there. The `__xeplr_loads` ledger is DuckDB's.
+**Every database stages** — DuckDB in `duckdb.js`, Postgres, MySQL and SQL Server through one shared `drivers/db/staging.js` (staging table `LIKE` the target, with its NOT NULL and CHECK constraints): a staged append, a whole-table Replace, a range (`replaceFrom`), changed files (`replaceFiles`, below) and an upsert (each dialect's `upsertFromStagingSql`). The `__xeplr_loads` ledger is DuckDB's.
 
 **Changed files** — `replaceFiles: { column, sourceType, files: [{ path, size, modified }], all? }`, staged, no `primaryKeys`: the one transaction deletes the target rows whose `column` holds one of these paths, moves the staged rows in, and records each file in **`__xeplr_files`** (`target_table`, `source_type`, `file_path`, `file_size`, `file_modified`, `movement_id`, `loaded_at`) — so the rows and the record of what was loaded never disagree, even after a crash. `all: true` (the table was emptied for this load) starts the record over. `drivers/db/staging.js loadedFiles(driver, pool, table, placeholder)` reads it back. Tested on all four databases (`test/move-files.test.js`), including a move that fails on its last statement and leaves both the rows and the record as they were.
 
@@ -1133,7 +1135,27 @@ So the DuckDB driver, on every **read-write** open of a file:
 
 Upserts need no index: they are staged and match keys in the move. A read-only open changes nothing. `keepIndexes: true` turns 2 and 3 off, only for a file that is never written after its index exists; `:memory:` is exempt, having no WAL to replay. `test/duckdb-index-guard.test.js` kills a real writer process to bring the failure about, proves it still happens on the pinned DuckDB, and proves each step above prevents it.
 
-`uploader.rollback({ movementId, driver, connection, targetTable, metaStore?, queue? })` aborts the movement's queued work, deletes its rows from the target and error tables by `__xeplr_movement_id__` / `movement_id`, and records `rolled-back`.
+`uploader.rollback({ movementId, driver, connection, targetTable, metaStore?, queue? })` aborts the movement's queued work, deletes its rows from the target and error tables by `__xeplr_movement_id__` / `movement_id`, and records `rolled-back`. An upsert or a Replace is refused (deleting cannot bring back what they overwrote) — unless the [versions plug-in](#the-versions-plug-in-point) kept that movement, in which case it puts it back.
+
+**Which run made a movement.** `upload({ run })` (db-move, move and the service readers pass `runOf(system)`: a workflow step's `runId`, else a job's `occurrenceId`) records `runKind` and `runId` in `import_meta.meta`; `makeMetaStore(...).listByRun(runId)` returns that run's movements, newest first — what rolling back a whole run has to put back, in order.
+
+### The versions plug-in point
+
+`uploader.setVersioning(plugin)` lets a package **keep what a load overwrites**, so it can be put back. This package keeps nothing itself; the plug-in (a licensed one, in Xeplr's case) decides what and for how long. Without one, behaviour is exactly as before.
+
+```js
+uploader.setVersioning({
+  wants(ctx),        // { targetTable, dbType, mode, primaryKeys } → true: this load is staged and kept. In the caller's tenant (a licence check goes here). A throw = false.
+  prepare(ctx),      // before the move's transaction (DDL): { dialect, query(sql, params) → rows, targetTable, stagingTable, columns, primaryKeys, movementId, replaceAll, replaceFrom, replaceFiles }
+  beforeMerge(ctx),  // INSIDE the transaction, before the target changes: ctx + run(sql, params) → rows changed, rows(sql, params) → rows
+  afterMerge(ctx),   // after the commit (prune); a failure is logged, never thrown
+  rollback(ctx)      // { dialect, pool, targetTable, movementId, meta } → a result, or null = kept nothing (the ordinary rollback decides)
+})
+```
+
+- `dialect` is the target driver's `versionsDialect`: `{ name, quoteIdent, placeholder(n), query(pool, sql, params), transaction(pool, fn(run, rows)) }` — Postgres, MySQL, SQL Server and DuckDB (on DuckDB, the plug-in runs on the move's own connection).
+- Because the copy happens in the same transaction as the change, a row can never change without its old version being kept, and a move that fails keeps nothing.
+- The names it may make are reserved and hidden from table pickers: `<table>__xeplr_versions` and `__xeplr_versions_runs` (`isInternalTable`).
 
 ### Formats and file sources
 

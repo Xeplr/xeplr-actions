@@ -123,11 +123,6 @@ test('Replace stopped midway leaves the table exactly as it was', async function
   } finally { await duckdb.close(pool); }
 });
 
-test('a server database does not stage an upsert — refused before it starts', async function() {
-  await assert.rejects(upload({ source: rowsOf([]), driver: postgres, connection: { host: 'unused' }, targetTable: 't',
-    movementId: 'm', queue: {}, staged: true, primaryKeys: ['sku'] }), /an upsert is not staged/);
-});
-
 test('compareToTable: matched, in the file only (refused), in the table only (left empty, or required)', async function() {
   var pool = await duckdb.connect({ file: ':memory:', access: 'rw' });
   var t = tempTable();
@@ -241,14 +236,6 @@ test('Postgres Replace whose final move fails: the transaction is undone and the
   }
 });
 
-test('Postgres mergeStaged refuses a staged upsert', { skip: noPg }, async function() {
-  var pool = await postgres.connect(PG);
-  try {
-    await assert.rejects(postgres.mergeStaged(pool, { targetTable: 't', columns: [], primaryKeys: ['k'] }),
-      /a staged upsert is not offered/);
-  } finally { await postgres.close(pool); }
-});
-
 test('a Replace is recorded as one, and its rollback is refused — the old rows are gone', { skip: noPg }, async function() {
   var knexLib = require('knex');
   var { bootstrapConfigDb } = require('@xeplr/db');
@@ -264,9 +251,14 @@ test('a Replace is recorded as one, and its rollback is refused — the old rows
   var t = tempTable();
   try {
     await load(postgres, pool, t, rows('OLD', 2), { mode: 'new', metaStore: store });
-    var r = await load(postgres, pool, t, rows('NEW', 2), { mode: 'replace', metaStore: store });
+    var r = await load(postgres, pool, t, rows('NEW', 2), { mode: 'replace', metaStore: store, run: { kind: 'workflow', id: 'run-77' } });
     var meta = await store.getById(r.movementId);
-    assert.equal((typeof meta.meta === 'string' ? JSON.parse(meta.meta) : meta.meta).mode, 'replace');
+    var metaOf = typeof meta.meta === 'string' ? JSON.parse(meta.meta) : meta.meta;
+    assert.equal(metaOf.mode, 'replace');
+    assert.deepEqual([metaOf.runKind, metaOf.runId], ['workflow', 'run-77'], 'which run made it');
+    assert.deepEqual((await store.listByRun('run-77')).map(function(m) { return m.id; }), [r.movementId], 'found by its run');
+    assert.deepEqual(await store.listByRun('run-none'), []);
+    assert.deepEqual(await store.listByRun(null), []);
     await assert.rejects(rollback({ movementId: r.movementId, driver: postgres, connection: pool, targetTable: t, metaStore: store }),
       /replaced the table's rows .* cannot be rolled back/);
     assert.deepEqual(await skus(postgres, pool, t), ['NEW1', 'NEW2']);
