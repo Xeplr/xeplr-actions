@@ -158,6 +158,7 @@ KINDS.forEach(function(k) {
     assert.deepEqual(calls, ['wants:su_kept:id', 'prepare:' + k.dbType, 'before:50:100:su_k2', 'after:100'],
       'wants made it staged (not asked for); before saw the 50 matches still old; after saw them landed');
     assert.equal(await n("SELECT COUNT(*) AS n FROM su_kept_seen WHERE v = 'old'"), 50);
+    assert.equal(out.output.versioned, true, 'the load says it was kept, for the screens');
 
     var undone = await uploader.rollback({ driver: driver, connection: pool, targetTable: 'su_kept', movementId: 'su_k2' });
     assert.deepEqual(undone, { restored: 50, left: 100 });
