@@ -1029,7 +1029,7 @@ await actions.uploader.upload({
   run,                    // optional { kind: 'workflow' | 'job', id }: which run made it, recorded on the movement (runOf(system))
   addColumns              // optional: a column the table lacks is ADDED (typed from the values) instead of refused
 })
-// → { movementId, tables: { main, errors }, columns, totalRows, totalBatches, completed, dropped, errorRows, aborted, merged, durationMs }
+// → { movementId, tables: { main, errors }, columns, totalRows, totalBatches, completed, dropped, errorRows, aborted, merged, mode, versioned, durationMs }
 ```
 
 `onProgress({ rowsRead, batches, rowsWritten, phase? })` fires after each batch is read, with `rowsWritten` from the write queue's own count, so a caller can show both and see whether writing keeps up. After the read, while the queue drains, it fires again each time the written count moves (`phase: 'writing'`), never on a bare timer, so a stuck write goes quiet.
@@ -1156,6 +1156,7 @@ uploader.setVersioning({
 - `dialect` is the target driver's `versionsDialect`: `{ name, quoteIdent, placeholder(n), query(pool, sql, params), transaction(pool, fn(run, rows)) }` — Postgres, MySQL, SQL Server and DuckDB (on DuckDB, the plug-in runs on the move's own connection).
 - Because the copy happens in the same transaction as the change, a row can never change without its old version being kept, and a move that fails keeps nothing.
 - **A Replace the plug-in keeps is not emptied first.** db-move and move normally empty the target before reading a row; when `wants` says yes for a Replace into a table that already exists, they hand it to `upload()` as its staged Replace instead (`truncated: false` in the output), so `beforeMerge` sees every old row. A files Replace (`replaceFiles`) and a first load are unchanged.
+- **A kept load says so.** `upload()`'s result (and so db-move's and move's output) has `versioned: true`, and its `import_meta.meta` gets `versioned: true`. A screen reads it to offer **Roll back** for a Replace or an upsert, and to say the old rows come back. Without a plug-in, or when `wants` said no, `versioned` is `false` and nothing is added to `meta`.
 - The names it may make are reserved and hidden from table pickers: `<table>__xeplr_versions` and `__xeplr_versions_runs` (`isInternalTable`).
 
 ### Formats and file sources

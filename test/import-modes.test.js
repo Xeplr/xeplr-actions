@@ -255,6 +255,8 @@ test('a Replace is recorded as one, and its rollback is refused — the old rows
     var meta = await store.getById(r.movementId);
     var metaOf = typeof meta.meta === 'string' ? JSON.parse(meta.meta) : meta.meta;
     assert.equal(metaOf.mode, 'replace');
+    assert.equal(metaOf.versioned, undefined, 'no versions plug-in: nothing kept, nothing said');
+    assert.equal(r.versioned, false);
     assert.deepEqual([metaOf.runKind, metaOf.runId], ['workflow', 'run-77'], 'which run made it');
     assert.deepEqual((await store.listByRun('run-77')).map(function(m) { return m.id; }), [r.movementId], 'found by its run');
     assert.deepEqual(await store.listByRun('run-none'), []);
@@ -271,6 +273,16 @@ test('a Replace is recorded as one, and its rollback is refused — the old rows
     assert.deepEqual(after.map(function(m) { return [m.id, m.status]; }), [[a.movementId, 'rolled-back']]);
     var am = typeof after[0].meta === 'string' ? JSON.parse(after[0].meta) : after[0].meta;
     assert.deepEqual([am.mode, am.runKind, am.mainDeleted], ['append', 'job', 3]);
+    // A load the versions plug-in keeps says so on its record, for the screens.
+    var versions = require('../lib/uploader/versions');
+    function none() {}
+    versions.setVersioning({ wants: function() { return true; }, prepare: none, beforeMerge: none, afterMerge: none, rollback: function() { return null; } });
+    try {
+      var k = await load(postgres, pool, t, rows('KEPT', 2), { mode: 'replace', metaStore: store });
+      var km = await store.getById(k.movementId);
+      var kmOf = typeof km.meta === 'string' ? JSON.parse(km.meta) : km.meta;
+      assert.deepEqual([k.versioned, kmOf.versioned, kmOf.mode], [true, true, 'replace']);
+    } finally { versions.setVersioning(null); }
     // No row yet: the counts are its meta.
     await store.recordEnd('never-started-78', { status: 'rolled-back', mainDeleted: 0, errorDeleted: 0 });
     var lone = await store.getById('never-started-78');
