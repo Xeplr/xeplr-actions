@@ -180,7 +180,7 @@ Register the ones you want (`register(actions.builtins.dbFetch)`) or pass a modu
 | `httpRequest` | `http-request` | Call another system's API: `method`, `path`, `query`, `body`, `headers`, signing in with a saved connection or a token from `get-access-token` (`signInWith`). `{ status, ok, body, headers }`. See [Calling an API](#calling-an-api-http-request). |
 | `getAccessToken` | `get-access-token` | Sign in to an API once and keep the token: `loginUrl`, `body` (the login), `tokenPath`. `{ token, expiresAt, header, prefix, value, origin, ref }` for the next API steps. See [Getting a token](#getting-a-token-get-access-token). |
 | `shopifyAnalytics` | `shopify-analytics` | A Shopify store's analytics (sessions, sales, conversion, traffic, …) with ShopifyQL, **picked** (`dataset`, `measures`, `groupBy`, `timeGrain`) or **typed** (`shopifyql`), into a table. See [Reading a service into a table](#reading-a-service-into-a-table-shopify-google-sheets-meta-ads). |
-| `googleSheets` | `google-sheets` | One tab of a Google Sheet (`spreadsheet` link, `sheet` tab, `headerRow`) into a table; date cells as dates. |
+| `googleSheets` | `google-sheets` | One tab of a Google Sheet (`spreadsheet` link, `sheet` tab, `headerRow`) into a table; date cells as dates. **No connection** = a sheet shared as "Anyone with the link", read by its link alone. `afterRow` = only the rows after those already brought. See [A Google Sheet by its link, and only its new rows](#a-google-sheet-by-its-link-and-only-its-new-rows). |
 | `metaAds` | `meta-ads` | Meta (Facebook / Instagram) ad results (`adAccountIds`, `rows`, `level`, `fields`, `breakdowns`, `timeIncrement`) into a table, through a background report — or actions as rows, or the account's campaigns / ad sets / ads (`rows`). |
 | `googleAnalytics` | `google-analytics` | A Google Analytics 4 property's report (`propertyId`, `dimensions` ≤ 9, `metrics` ≤ 10, `since`/`until`) into a table, through the Data API's `runReport`. See [Reading a service into a table](#reading-a-service-into-a-table-shopify-google-sheets-meta-ads-google-analytics). |
 | `spawnProgram`, `dbQuery` | — | **Placeholders.** Empty modules with no `name` or `execute`; `register()` rejects them. |
@@ -797,7 +797,22 @@ Every one of them:
 | `meta-ads` | `https://graph.facebook.com/v<version>` (the version lives in the connection); `bearer` with a system user token that has **`ads_read`** | A background Insights report per ad account (`POST /act_<id>/insights`, its status asked every 3 s, then `paging.next`). Numbers made numbers, `*_id` kept as text; list measures (`actions`, …) become a column per type (`actions__link_click`). Rate limits (codes 4, 17, 32, 613, 80000–80014) wait and try again. No range: the last 30 days. **`rows`**: `results` (the report, default), `actions` (a row per ad, day and action: `action_type`, `actions` = its count, `action_value`; always at the ad), or `campaigns` / `adsets` / `ads` (`GET /act_<id>/<rows>`, every page: names, status, objective, budgets in the currency's minor unit, dates; the id named `campaign_id` / `adset_id` / `ad_id`; no date range). |
 | `google-analytics` | `https://analyticsdata.googleapis.com/v1beta`, the connection's `propertyId` (or the `propertyId` input: the number in Admin → Property details, never the `G-` id); `serviceAccount` with scope `analytics.readonly` — the key's `client_email` a **Viewer** on the property, the **Google Analytics Data API** on in its Cloud project | `POST /properties/<id>:runReport`, pages of 10,000 in a fixed order (every dimension ascending), the next page by `offset` until `rowCount`. `date` (20261210) becomes 2026-12-10, metrics numbers, other dimensions text. At most 10 metrics and 9 dimensions (refused before asking). Refusals say what to do: `GA_PERMISSION` (add the Viewer), `GA_API_DISABLED` (turn the API on), `GA_INVALID` (Google's reason), `GA_QUOTA`. No range: the last 30 days. |
 
-**Outbound calls.** These reach `*.myshopify.com`, `*.googleapis.com` and `graph.facebook.com` — only once a company has saved a connection to that service.
+**Outbound calls.** These reach `*.myshopify.com`, `*.googleapis.com` and `graph.facebook.com` — only once a company has saved a connection to that service — and `docs.google.com` for a sheet read by its link.
+
+### A Google Sheet by its link, and only its new rows
+
+**No connection.** A sheet shared as **"Anyone with the link"** (it opens in a private window) is read with no key and no sign-in: leave `connectionInfoId` empty and give the link. The rows come from Google's query address (`…/gviz/tq`, JSON with each column's type), so numbers stay numbers and dates arrive as ISO text (`2026-12-31 11:53:50`), not as `31/12/2026` a database would misread. The header is row 1. A sheet that is not shared that way is refused with what to do (`SHEET_NOT_PUBLIC`: Share → General access → Anyone with the link → Viewer); a wrong link with `SHEET_NOT_FOUND`. The tab is `sheet` (its name), else the `gid` in the link, else the first; `sources.parts` lists the tabs from the sheet's public page.
+
+**Only the new rows.** Rows are numbered as data rows (1 = the first under the header). `afterRow: n` reads only the rows after row `n`, and Google is asked for them alone (`select * limit … offset n`): on a 158,000-row sheet, 4 KB in 3 s instead of 27 MB. Every read ends by telling the host where it ended:
+
+- the `move` action returns **`output.sourceState`** `{ lastRow, check }`: the last data row read and a fingerprint of its values (both ways: by link and with a key);
+- **`sources.rowCheck('google-sheets', input, n)`** gives row `n`'s fingerprint now (null when there is no such row).
+
+Before asking for only the new rows, a host compares `rowCheck(lastRow)` with the last run's `check`. Rows put in, taken out or sorted above `lastRow` change it, and the host reads the whole tab instead. Edits to rows already brought do not change it, so a host also reads the whole tab now and then (BI: once a day). Write the new rows **staged** so a failed run adds none.
+
+Measured on a real 158k-row sheet into Postgres: the whole tab in 40 s, the 6 rows added in the next 90 s in 2.6 s.
+
+**A Google quirk.** A cell whose value does not fit its column's type (a stray letter in a date column) comes back empty from the query address. On that sheet: one cell in 158,000 rows.
 
 ## Getting a token: `get-access-token`
 

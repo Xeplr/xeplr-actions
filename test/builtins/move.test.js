@@ -301,7 +301,8 @@ test('kinds: every source kind, and what each asks for', function() {
   var ga = sources.readerFor('google-analytics').inputs.map(function(f) { return f.name; });
   assert.deepStrictEqual(ga, ['propertyId', 'dimensions', 'metrics', 'since', 'until']);
   var sheets = sources.readerFor('google-sheets').inputs.map(function(f) { return f.name; });
-  assert.deepStrictEqual(sheets, ['spreadsheet', 'sheet', 'headerRow']);
+  assert.deepStrictEqual(sheets, ['spreadsheet', 'sheet', 'headerRow', 'afterRow']);
+  assert.deepStrictEqual(sources.kinds().filter(function(k) { return k.connectionOptional; }).map(function(k) { return k.kind; }), ['google-sheets'], 'a sheet can be read by its link');
   var files = sources.readerFor('files').inputs.map(function(f) { return f.name; });
   assert.deepStrictEqual(files, ['sourceType', 'sourcePath', 'sourceConfig', 'format', 'formatConfig', 'folder', 'pattern', 'fileColumn']);
   assert.ok(!sources.readerFor('shopify').inputs.some(function(f) { return f.name === 'targetTable' || f.name === 'connection'; }));
