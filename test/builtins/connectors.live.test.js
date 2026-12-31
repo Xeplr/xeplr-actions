@@ -10,6 +10,7 @@
 //             or SHOPIFY_TEST_TOKEN (an older custom-app token, shpat_…)
 //   Google    GOOGLE_TEST_SA_KEY_FILE (a service account key file), GOOGLE_TEST_SHEET (its link; shared
 //             with the key's client_email), GOOGLE_TEST_TAB (optional)
+//   Sheet by link  GOOGLE_TEST_LINK (a sheet shared as "Anyone with the link"; no key)
 //   Meta      META_TEST_TOKEN (a system user token with ads_read), META_TEST_AD_ACCOUNT (act_…),
 //             META_TEST_API_VERSION (e.g. v24.0)
 //   GA4       GA_TEST_SA_KEY_FILE (a service account key file, its client_email a Viewer on the
@@ -45,6 +46,7 @@ var SHOPIFY_SKIP = needs(['SHOPIFY_TEST_SHOP'], 'Shopify') ||
   (e.SHOPIFY_TEST_TOKEN || (e.SHOPIFY_TEST_CLIENT_ID && e.SHOPIFY_TEST_CLIENT_SECRET) ? null
     : 'Shopify needs SHOPIFY_TEST_TOKEN, or SHOPIFY_TEST_CLIENT_ID and SHOPIFY_TEST_CLIENT_SECRET');
 var GOOGLE_SKIP = needs(['GOOGLE_TEST_SA_KEY_FILE', 'GOOGLE_TEST_SHEET'], 'Google Sheets');
+var LINK_SKIP = needs(['GOOGLE_TEST_LINK'], 'A Google Sheet by its link');
 var META_SKIP = needs(['META_TEST_TOKEN', 'META_TEST_AD_ACCOUNT', 'META_TEST_API_VERSION'], 'Meta Ads');
 var GA_SKIP = needs(['GA_TEST_SA_KEY_FILE', 'GA_TEST_PROPERTY'], 'Google Analytics');
 
@@ -52,7 +54,7 @@ var pool = null;
 function tempTable(p) { return p + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6); }
 
 nodeTest.before(async function() {
-  if (SHOPIFY_SKIP && GOOGLE_SKIP && META_SKIP && GA_SKIP) return;
+  if (SHOPIFY_SKIP && GOOGLE_SKIP && LINK_SKIP && META_SKIP && GA_SKIP) return;
   var admin = new pg.Pool(Object.assign({}, CONN, { database: 'postgres', connectionTimeoutMillis: 3000 }));
   var res = await admin.query("SELECT 1 FROM pg_database WHERE datname='xeplr_actions_test'");
   if (res.rows.length === 0) await admin.query('CREATE DATABASE xeplr_actions_test');
@@ -146,6 +148,27 @@ nodeTest('Google Sheets: a tab into a table, dates as dates', { skip: GOOGLE_SKI
         auth: { type: 'serviceAccount', key: fs.readFileSync(e.GOOGLE_TEST_SA_KEY_FILE, 'utf8'), scope: 'https://www.googleapis.com/auth/spreadsheets.readonly' } },
       spreadsheet: e.GOOGLE_TEST_SHEET });
     assert.ok(Array.isArray(tabs) && tabs.length > 0 && (!e.GOOGLE_TEST_TAB || tabs.indexOf(e.GOOGLE_TEST_TAB) > -1), JSON.stringify(tabs));
+  } finally { await drop(table); }
+});
+
+nodeTest('A Google Sheet by its link, no key: the whole tab, then only the rows after it', { skip: LINK_SKIP || false }, async function() {
+  var table = tempTable('gsheet_link');
+  var sources = require('../../lib/move/readers');
+  try {
+    var tabs = await sources.parts('google-sheets', { spreadsheet: e.GOOGLE_TEST_LINK });
+    assert.ok(Array.isArray(tabs) && tabs.length > 0, JSON.stringify(tabs));
+    var whole = await run(builtins.googleSheets, { spreadsheet: e.GOOGLE_TEST_LINK, targetTable: table });
+    assert.strictEqual(whole.result.status, 'success', whole.result.error && whole.result.error.message);
+    var n = (await rowsOf(table)).length;
+    assert.ok(n > 0, 'the shared sheet should hold some rows');
+    // The last row is still the last row read, so only the rows after it are asked for.
+    var state = null;
+    var rows = sources.readerFor('google-sheets').read({ spreadsheet: e.GOOGLE_TEST_LINK, afterRow: Math.max(0, n - 3) },
+      { onSourceState: function(s) { state = s; } });
+    var after = [];
+    for await (var row of rows) after.push(row);
+    assert.ok(after.length >= 3, 'the last 3 rows at least (more if some were added): ' + after.length);
+    assert.strictEqual(await sources.rowCheck('google-sheets', { spreadsheet: e.GOOGLE_TEST_LINK }, state.lastRow), state.check);
   } finally { await drop(table); }
 });
 
